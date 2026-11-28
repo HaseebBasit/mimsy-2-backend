@@ -1,8 +1,9 @@
 const crypto = require("crypto");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
-const { OAuth2Client } = require("google-auth-library");
 const User = require("../models/User");
+const EmailOtp = require("../models/EmailOtp");
+const { sendVerificationOtpEmail } = require("../utils/sendOtpEmail");
 
 function signToken(userId) {
   const secret =
@@ -20,8 +21,165 @@ function formatUserResponse(user) {
     timezone: user.timezone || "Asia/Karachi",
     avatarUrl: user.avatarUrl || "",
     twoFactorEnabled: Boolean(user.twoFactorEnabled),
+    isEmailVerified: Boolean(user.isEmailVerified),
     activeDays: user.activeDays ?? 1,
   };
+}
+
+function normalizeSkillLevel(raw) {
+  const lower = String(raw || "").toLowerCase();
+  if (lower.includes("advanced") || lower.includes("inter")) {
+    return "Advanced";
+  }
+  return "Beginner";
+}
+
+async function sendSignupOtp(req, res) {
+  try {
+    const { name, email, password, skillLevel } = req.body || {};
+
+    if (!name || !String(name).trim() || !email || !password) {
+      return res
+        .status(400)
+        .json({ message: "Full name, email address, and password are required." });
+    }
+
+    const normalizedEmail = String(email).toLowerCase().trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      return res
+        .status(400)
+        .json({ message: "Please enter a valid email address." });
+    }
+
+    if (String(password).length < 6) {
+      return res
+        .status(400)
+        .json({ message: "Password must be at least 6 characters long." });
+    }
+
+    const existingUser = await User.findOne({ email: normalizedEmail });
+    if (existingUser) {
+      return res.status(409).json({
+        message: "An account with this email already exists. Please log in.",
+      });
+    }
+
+    const otpCode = String(crypto.randomInt(100000, 1000000));
+    const [otpHash, passwordHash] = await Promise.all([
+      bcrypt.hash(otpCode, 10),
+      bcrypt.hash(String(password), 10),
+    ]);
+
+    const normalizedSkill = normalizeSkillLevel(skillLevel);
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+
+    await EmailOtp.findOneAndUpdate(
+      { email: normalizedEmail },
+      {
+        email: normalizedEmail,
+        name: String(name).trim(),
+        passwordHash,
+        skillLevel: normalizedSkill,
+        otpHash,
+        attempts: 0,
+        expiresAt,
+      },
+      { upsert: true, new: true }
+    );
+
+    await sendVerificationOtpEmail({
+      toEmail: normalizedEmail,
+      studentName: String(name).trim(),
+      otpCode,
+    });
+
+    return res.json({
+      success: true,
+      message: "Verification code sent to your email",
+    });
+  } catch (error) {
+    return res.status(500).json({
+      message: error.message || "Could not send verification email.",
+    });
+  }
+}
+
+async function verifySignupOtp(req, res) {
+  try {
+    const { email, otp } = req.body || {};
+    const normalizedEmail = String(email || "").toLowerCase().trim();
+    const cleanOtp = String(otp || "").trim();
+
+    if (!normalizedEmail || !/^\d{6}$/.test(cleanOtp)) {
+      return res.status(400).json({
+        message: "Please provide a valid email and 6-digit verification code.",
+      });
+    }
+
+    const otpRecord = await EmailOtp.findOne({ email: normalizedEmail });
+    if (!otpRecord) {
+      return res.status(400).json({
+        message: "No pending verification found. Please request a new code.",
+      });
+    }
+
+    if (otpRecord.expiresAt.getTime() <= Date.now()) {
+      await EmailOtp.deleteOne({ _id: otpRecord._id });
+      return res.status(400).json({
+        message: "Verification code has expired. Please request a new code.",
+      });
+    }
+
+    if ((otpRecord.attempts || 0) >= 5) {
+      return res.status(429).json({
+        message:
+          "Maximum verification attempts reached. Please click Resend Code.",
+      });
+    }
+
+    const isMatch = await bcrypt.compare(cleanOtp, otpRecord.otpHash);
+    if (!isMatch) {
+      otpRecord.attempts = (otpRecord.attempts || 0) + 1;
+      await otpRecord.save();
+      return res.status(400).json({
+        message: "Invalid verification code. Please check your inbox and try again.",
+      });
+    }
+
+    const existingUser = await User.findOne({ email: normalizedEmail });
+    if (existingUser) {
+      await EmailOtp.deleteOne({ _id: otpRecord._id });
+      return res.status(409).json({
+        message: "An account with this email already exists. Please log in.",
+      });
+    }
+
+    const user = await User.create({
+      name: otpRecord.name,
+      email: normalizedEmail,
+      passwordHash: otpRecord.passwordHash,
+      role: "student",
+      skillLevel: otpRecord.skillLevel || "Beginner",
+      timezone: "Asia/Karachi",
+      isEmailVerified: true,
+      activeDays: 1,
+      unlockedPatterns: [],
+      enrolledCourses: [],
+    });
+
+    await EmailOtp.deleteOne({ _id: otpRecord._id });
+
+    const token = signToken(user._id);
+    return res.status(201).json({
+      token,
+      user: formatUserResponse(user),
+    });
+  } catch (error) {
+    return res.status(500).json({
+      message: "Could not verify email code.",
+      error: error.message,
+    });
+  }
 }
 
 async function register(req, res) {
@@ -43,8 +201,7 @@ async function register(req, res) {
     }
 
     const passwordHash = await bcrypt.hash(String(password), 10);
-    const normalizedSkill =
-      String(skillLevel).toLowerCase() === "advanced" ? "Advanced" : "Beginner";
+    const normalizedSkill = normalizeSkillLevel(skillLevel);
 
     const user = await User.create({
       name: String(name).trim(),
@@ -102,77 +259,6 @@ async function login(req, res) {
   }
 }
 
-async function googleLogin(req, res) {
-  try {
-    const { idToken } = req.body || {};
-    if (!idToken || typeof idToken !== "string") {
-      return res
-        .status(400)
-        .json({ message: "Google ID token ('idToken') is required." });
-    }
-
-    const audiences = [
-      process.env.GOOGLE_CLIENT_ID,
-      process.env.YOUTUBE_CLIENT_ID,
-    ]
-      .map((id) => String(id || "").trim())
-      .filter(Boolean);
-
-    if (audiences.length === 0) {
-      return res.status(500).json({
-        message: "Google OAuth client ID is not configured on the server.",
-      });
-    }
-
-    const oauthClient = new OAuth2Client(audiences[0]);
-    const ticket = await oauthClient.verifyIdToken({
-      idToken,
-      audience: audiences,
-    });
-    const payload = ticket.getPayload();
-
-    if (!payload?.email || payload.email_verified === false) {
-      return res.status(401).json({
-        message: "Could not verify Google account email address.",
-      });
-    }
-
-    const normalizedEmail = String(payload.email).toLowerCase().trim();
-    let user = await User.findOne({ email: normalizedEmail });
-
-    if (!user) {
-      const randomSecret = crypto.randomBytes(32).toString("hex");
-      const passwordHash = await bcrypt.hash(randomSecret, 10);
-      user = await User.create({
-        name: String(payload.name || normalizedEmail.split("@")[0]).trim(),
-        email: normalizedEmail,
-        passwordHash,
-        role: "student",
-        skillLevel: "Beginner",
-        timezone: "Asia/Karachi",
-        avatarUrl: payload.picture ? String(payload.picture) : "",
-        activeDays: 1,
-        unlockedPatterns: [],
-        enrolledCourses: [],
-      });
-    } else if (!user.avatarUrl && payload.picture) {
-      user.avatarUrl = String(payload.picture);
-      await user.save();
-    }
-
-    const token = signToken(user._id);
-    return res.json({
-      token,
-      user: formatUserResponse(user),
-    });
-  } catch (error) {
-    return res.status(401).json({
-      message: "Invalid or expired Google Sign-In credential.",
-      error: error.message,
-    });
-  }
-}
-
 async function getMe(req, res) {
   return res.json({
     user: formatUserResponse(req.user),
@@ -180,9 +266,10 @@ async function getMe(req, res) {
 }
 
 module.exports = {
+  sendSignupOtp,
+  verifySignupOtp,
   register,
   login,
-  googleLogin,
   getMe,
   formatUserResponse,
 };
