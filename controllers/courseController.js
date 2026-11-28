@@ -2,6 +2,78 @@ const Course = require("../models/Course");
 const Order = require("../models/Order");
 const StitchQuestion = require("../models/StitchQuestion");
 
+function buildEffectiveCourseModules(course) {
+  if (Array.isArray(course.modules) && course.modules.length > 0) {
+    return course.modules;
+  }
+
+  return [
+    {
+      moduleTitle: "Course Overview & Lesson",
+      lectures: [
+        {
+          id: `${course.slug}-lesson-1`,
+          title: course.title,
+          durationMins: Math.max(10, Number(course.totalHours) ? 18 : 15),
+          youtubeId: course.previewYoutubeId || "",
+          youtubeUrl: course.previewYoutubeUrl || "",
+          notes:
+            course.description ||
+            `Step-by-step video walkthrough for ${course.title}.`,
+          pdfGuideUrl: course.pdfGuideUrl || "",
+          timestamps: [],
+        },
+      ],
+    },
+  ];
+}
+
+/**
+ * GET /api/courses/public
+ * Public catalog of all published courses (100% admin-managed).
+ */
+async function getPublicCourses(_req, res) {
+  try {
+    const courses = await Course.find({
+      isPublished: { $ne: false },
+    }).sort({ createdAt: -1 });
+
+    return res.json({
+      courses: courses.map((course) => {
+        const modules = buildEffectiveCourseModules(course);
+        const totalLectures =
+          course.totalLectures ||
+          modules.reduce((sum, m) => sum + (m.lectures?.length || 0), 0);
+
+        return {
+          id: String(course._id),
+          slug: course.slug,
+          title: course.title,
+          category: course.category || "Masterclass Course",
+          level: course.level || "Beginner to Intermediate",
+          description: course.description || "",
+          thumbnailUrl: course.thumbnailUrl || "",
+          priceUSD: Number(course.priceUSD) || 0,
+          pricePKR: Number(course.pricePKR) || 0,
+          totalLectures,
+          totalHours: Number(course.totalHours) || 1,
+          pdfCount: Number(course.pdfCount) || (course.pdfGuideUrl ? 1 : 0),
+          previewYoutubeId: course.previewYoutubeId || "",
+          previewYoutubeUrl: course.previewYoutubeUrl || "",
+          pdfGuideUrl: course.pdfGuideUrl || "",
+          pdfFileName: course.pdfFileName || "",
+          createdAt: course.createdAt,
+        };
+      }),
+    });
+  } catch (error) {
+    return res.status(500).json({
+      message: "Failed to load public courses catalog.",
+      error: error.message,
+    });
+  }
+}
+
 /**
  * GET /api/courses/student-catalog
  * Returns all published courses with the authenticated student's exact status
@@ -11,7 +83,7 @@ async function getStudentCatalog(req, res) {
   try {
     const user = req.user;
     const [courses, orders] = await Promise.all([
-      Course.find({}).sort({ priceUSD: 1 }),
+      Course.find({ isPublished: { $ne: false } }).sort({ createdAt: -1 }),
       Order.find({
         userId: user._id,
         itemType: "course",
@@ -38,9 +110,10 @@ async function getStudentCatalog(req, res) {
         enrollmentStatus = "pending";
       }
 
+      const modules = buildEffectiveCourseModules(course);
       const totalLectures =
         course.totalLectures ||
-        course.modules.reduce((sum, m) => sum + m.lectures.length, 0);
+        modules.reduce((sum, m) => sum + (m.lectures?.length || 0), 0);
 
       return {
         id: String(course._id),
@@ -53,7 +126,7 @@ async function getStudentCatalog(req, res) {
         totalLectures,
         totalHours: course.totalHours,
         pdfCount: course.pdfCount,
-        modules: course.modules,
+        modules,
         enrollmentStatus,
         percentComplete: enrolled?.percentComplete ?? 0,
         completedLectureIds: enrolled?.completedLectureIds ?? [],
@@ -353,6 +426,7 @@ async function postCourseQuestion(req, res) {
 }
 
 module.exports = {
+  getPublicCourses,
   getStudentCatalog,
   submitPurchaseReceipt,
   verifyCourseOrder,

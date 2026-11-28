@@ -58,18 +58,18 @@ const enrolledCourseSchema = new mongoose.Schema(
     title: { type: String, required: true },
     slug: { type: String, required: true },
     level: { type: String, default: "Beginner to Intermediate" },
-    totalLectures: { type: Number, default: 20 },
+    totalLectures: { type: Number, default: 0 },
     completedLectureIds: {
       type: [String],
       default: [],
     },
     lastWatchedLectureId: {
       type: String,
-      default: "lec-14",
+      default: "",
     },
     lastWatchedLectureTitle: {
       type: String,
-      default: "Lecture 14 - Mastering the Magic Ring & Amigurumi Bases",
+      default: "",
     },
     percentComplete: {
       type: Number,
@@ -120,7 +120,7 @@ const userSchema = new mongoose.Schema({
   },
   activeDays: {
     type: Number,
-    default: 12,
+    default: 1,
   },
   unlockedPatterns: {
     type: [unlockedPatternSchema],

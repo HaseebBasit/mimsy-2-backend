@@ -1,5 +1,6 @@
 const express = require("express");
 const {
+  getPublicCourses,
   getStudentCatalog,
   submitPurchaseReceipt,
   verifyCourseOrder,
@@ -11,6 +12,7 @@ const { protect } = require("../middleware/authMiddleware");
 
 const router = express.Router();
 
+router.get("/public", getPublicCourses);
 router.get("/student-catalog", protect, getStudentCatalog);
 router.post("/:slug/purchase-receipt", protect, submitPurchaseReceipt);
 router.patch("/orders/:orderId/verify", protect, verifyCourseOrder);

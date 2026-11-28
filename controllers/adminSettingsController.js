@@ -1,5 +1,6 @@
 const bcrypt = require("bcryptjs");
 const InstructorSettings = require("../models/InstructorSettings");
+const { parseYoutubeVideo } = require("../utils/youtubeHelper");
 
 async function getOrCreateSettings() {
   let settings = await InstructorSettings.findOne({ key: "default" });
@@ -7,6 +8,19 @@ async function getOrCreateSettings() {
     settings = await InstructorSettings.create({ key: "default" });
   }
   return settings;
+}
+
+function buildLmsTutorialPayload(settings) {
+  const raw = settings?.lmsTutorialVideo || {};
+  const parsed = parseYoutubeVideo(raw.youtubeUrl || raw.youtubeId || "");
+  return {
+    title: raw.title || "How to Use MIMSY Crochet Portal",
+    youtubeId: parsed.youtubeId || raw.youtubeId || "",
+    youtubeUrl: parsed.youtubeUrl || raw.youtubeUrl || "",
+    description:
+      raw.description ||
+      "Watch this studio walkthrough to learn how to browse patterns, track stitch rows, unlock courses, and book live 1-on-1 coaching calls.",
+  };
 }
 
 function buildReceivingAccountsPayload(settings) {
@@ -52,6 +66,7 @@ async function getAdminSettings(req, res) {
         paymentInstructionsNote:
           settings.paymentInstructionsNote ||
           "Please transfer the exact PKR amount and upload a clear screenshot showing the Transaction ID (TID) and timestamp.",
+        lmsTutorialVideo: buildLmsTutorialPayload(settings),
         adminAccessKey:
           settings.adminAccessKey || process.env.ADMIN_ACCESS_KEY || "831740",
       },
@@ -82,6 +97,7 @@ async function getPublicReceivingAccounts(_req, res) {
       paymentInstructionsNote:
         settings.paymentInstructionsNote ||
         "Please transfer the exact PKR amount and upload a clear screenshot showing the Transaction ID (TID) and timestamp.",
+      lmsTutorialVideo: buildLmsTutorialPayload(settings),
     });
   } catch (error) {
     return res.status(500).json({
@@ -101,6 +117,7 @@ async function updateGeneralAdminSettings(req, res) {
       usdToPkrRate,
       receivingAccounts,
       paymentInstructionsNote,
+      lmsTutorialVideo,
     } = req.body || {};
 
     if (typeof instructorName === "string" && instructorName.trim()) {
@@ -119,6 +136,25 @@ async function updateGeneralAdminSettings(req, res) {
     }
     if (typeof paymentInstructionsNote === "string") {
       settings.paymentInstructionsNote = paymentInstructionsNote.trim();
+    }
+
+    if (lmsTutorialVideo && typeof lmsTutorialVideo === "object") {
+      const parsed = parseYoutubeVideo(
+        lmsTutorialVideo.youtubeUrl || lmsTutorialVideo.youtubeId || ""
+      );
+      const currTut = buildLmsTutorialPayload(settings);
+      settings.lmsTutorialVideo = {
+        title:
+          typeof lmsTutorialVideo.title === "string"
+            ? lmsTutorialVideo.title.trim() || currTut.title
+            : currTut.title,
+        youtubeId: parsed.youtubeId,
+        youtubeUrl: parsed.youtubeUrl,
+        description:
+          typeof lmsTutorialVideo.description === "string"
+            ? lmsTutorialVideo.description.trim()
+            : currTut.description,
+      };
     }
 
     if (receivingAccounts && typeof receivingAccounts === "object") {
@@ -154,6 +190,7 @@ async function updateGeneralAdminSettings(req, res) {
         usdToPkrRate: settings.usdToPkrRate,
         receivingAccounts: buildReceivingAccountsPayload(settings),
         paymentInstructionsNote: settings.paymentInstructionsNote,
+        lmsTutorialVideo: buildLmsTutorialPayload(settings),
       },
     });
   } catch (error) {

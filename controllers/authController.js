@@ -1,7 +1,8 @@
+const crypto = require("crypto");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
+const { OAuth2Client } = require("google-auth-library");
 const User = require("../models/User");
-const { seedStarterUserLibrary } = require("../utils/seedDemoData");
 
 function signToken(userId) {
   const secret =
@@ -19,7 +20,7 @@ function formatUserResponse(user) {
     timezone: user.timezone || "Asia/Karachi",
     avatarUrl: user.avatarUrl || "",
     twoFactorEnabled: Boolean(user.twoFactorEnabled),
-    activeDays: user.activeDays ?? 12,
+    activeDays: user.activeDays ?? 1,
   };
 }
 
@@ -52,10 +53,10 @@ async function register(req, res) {
       role: "student",
       skillLevel: normalizedSkill,
       timezone: timezone || "Asia/Karachi",
-      activeDays: 12,
+      activeDays: 1,
+      unlockedPatterns: [],
+      enrolledCourses: [],
     });
-
-    await seedStarterUserLibrary(user);
 
     const token = signToken(user._id);
     return res.status(201).json({
@@ -101,6 +102,77 @@ async function login(req, res) {
   }
 }
 
+async function googleLogin(req, res) {
+  try {
+    const { idToken } = req.body || {};
+    if (!idToken || typeof idToken !== "string") {
+      return res
+        .status(400)
+        .json({ message: "Google ID token ('idToken') is required." });
+    }
+
+    const audiences = [
+      process.env.GOOGLE_CLIENT_ID,
+      process.env.YOUTUBE_CLIENT_ID,
+    ]
+      .map((id) => String(id || "").trim())
+      .filter(Boolean);
+
+    if (audiences.length === 0) {
+      return res.status(500).json({
+        message: "Google OAuth client ID is not configured on the server.",
+      });
+    }
+
+    const oauthClient = new OAuth2Client(audiences[0]);
+    const ticket = await oauthClient.verifyIdToken({
+      idToken,
+      audience: audiences,
+    });
+    const payload = ticket.getPayload();
+
+    if (!payload?.email || payload.email_verified === false) {
+      return res.status(401).json({
+        message: "Could not verify Google account email address.",
+      });
+    }
+
+    const normalizedEmail = String(payload.email).toLowerCase().trim();
+    let user = await User.findOne({ email: normalizedEmail });
+
+    if (!user) {
+      const randomSecret = crypto.randomBytes(32).toString("hex");
+      const passwordHash = await bcrypt.hash(randomSecret, 10);
+      user = await User.create({
+        name: String(payload.name || normalizedEmail.split("@")[0]).trim(),
+        email: normalizedEmail,
+        passwordHash,
+        role: "student",
+        skillLevel: "Beginner",
+        timezone: "Asia/Karachi",
+        avatarUrl: payload.picture ? String(payload.picture) : "",
+        activeDays: 1,
+        unlockedPatterns: [],
+        enrolledCourses: [],
+      });
+    } else if (!user.avatarUrl && payload.picture) {
+      user.avatarUrl = String(payload.picture);
+      await user.save();
+    }
+
+    const token = signToken(user._id);
+    return res.json({
+      token,
+      user: formatUserResponse(user),
+    });
+  } catch (error) {
+    return res.status(401).json({
+      message: "Invalid or expired Google Sign-In credential.",
+      error: error.message,
+    });
+  }
+}
+
 async function getMe(req, res) {
   return res.json({
     user: formatUserResponse(req.user),
@@ -110,6 +182,7 @@ async function getMe(req, res) {
 module.exports = {
   register,
   login,
+  googleLogin,
   getMe,
   formatUserResponse,
 };

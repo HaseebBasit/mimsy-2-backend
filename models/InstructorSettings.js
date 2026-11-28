@@ -89,6 +89,25 @@ const instructorSettingsSchema = new mongoose.Schema(
       default:
         "Please transfer the exact PKR amount and upload a clear screenshot showing the Transaction ID (TID) and timestamp.",
     },
+    lmsTutorialVideo: {
+      title: {
+        type: String,
+        default: "How to Use MIMSY Crochet Portal",
+      },
+      youtubeId: {
+        type: String,
+        default: "",
+      },
+      youtubeUrl: {
+        type: String,
+        default: "",
+      },
+      description: {
+        type: String,
+        default:
+          "Watch this studio walkthrough to learn how to browse patterns, track stitch rows, unlock courses, and book live 1-on-1 calls.",
+      },
+    },
     acceptingBookings: {
       type: Boolean,
       default: true,

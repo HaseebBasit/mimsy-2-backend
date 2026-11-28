@@ -1,5 +1,7 @@
 const express = require("express");
 const {
+  getPublicPatterns,
+  getPublicPatternBySlug,
   getStudentLibrary,
   submitPatternPurchaseReceipt,
   verifyPatternOrder,
@@ -9,6 +11,8 @@ const { protect } = require("../middleware/authMiddleware");
 
 const router = express.Router();
 
+router.get("/public", getPublicPatterns);
+router.get("/public/:slug", getPublicPatternBySlug);
 router.get("/student-library", protect, getStudentLibrary);
 router.post("/:slug/purchase-receipt", protect, submitPatternPurchaseReceipt);
 router.patch("/orders/:orderId/verify", protect, verifyPatternOrder);

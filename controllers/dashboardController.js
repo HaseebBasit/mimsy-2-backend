@@ -1,87 +1,21 @@
 const bcrypt = require("bcryptjs");
 const Course = require("../models/Course");
+const InstructorSettings = require("../models/InstructorSettings");
 const Order = require("../models/Order");
 const LiveBooking = require("../models/LiveBooking");
 const { formatUserResponse } = require("./authController");
 
-function buildDemoOverviewExtras(userProfile) {
-  return {
-    user: userProfile,
-    activeCourse: {
-      id: "basic-crochet-masterclass",
-      slug: "basic-crochet-masterclass",
-      title: "Basic Crochet Masterclass",
-      instructor: "Mimsy",
-      levelLabel: "Beginner to Intermediate",
-      completedLectures: 13,
-      totalLectures: 20,
-      completedLectureIds: Array.from({ length: 13 }, (_, i) => `lec-${i + 1}`),
-      lastWatchedLectureId: "lec-14",
-      lastWatchedTitle:
-        "Lecture 14 - Mastering the Magic Ring & Amigurumi Bases",
-      percentComplete: 65,
-      estimatedCompletion: "Dec 12, 2026",
-      status: "Unlocked",
-    },
-    upcomingLiveSession: {
-      id: "session-1",
-      title: "Amigurumi Decreases & Tension Check",
-      dateLabel: "Thursday, Dec 17, 2026",
-      gmt8Time: "02:30 PM GMT+8",
-      pktTime: "11:30 AM PKT",
-      platform: "Google Meet",
-      mentor: "Mimsy",
-      topic: "Reviewing Amigurumi Decreases & Tension Control",
-      meetingLink: "https://meet.google.com/mimsy-stitch-1on1",
-      meetingId: "mimsy-stitch-1on1",
-      passcode: "CROCHET26",
-      status: "Confirmed",
-    },
-    unlockedPatterns: [
-      {
-        slug: "amigurumi-bunny-plushie",
-        title: "Amigurumi Bunny Pattern (PDF)",
-        tierLabel: "Beginner-Friendly Tier",
-        hookSize: "3.5mm hook",
-        pdfUrl: "/pdfs/amigurumi-bunny-beginner.pdf",
-        status: "Unlocked",
-        purchasedAt: "Nov 18, 2026",
-      },
-      {
-        slug: "easy-floral-coaster",
-        title: "Floral Coaster Pattern (PDF)",
-        tierLabel: "Free Starter PDF",
-        hookSize: "3.5mm hook",
-        pdfUrl: "/pdfs/floral-coaster-pattern.pdf",
-        status: "Unlocked",
-        purchasedAt: "Nov 12, 2026",
-      },
-    ],
-    stats: {
-      coursesInProgress: 1,
-      completedCourses: 3,
-      totalHoursWatched: 18.5,
-      certificatesEarned: 2,
-    },
-    nextLecture: {
-      id: "lec-15",
-      title: "Lecture 15 - Shaping the Ears & Embroidering Details",
-      durationMins: 14,
-    },
-  };
-}
-
 async function getOverview(req, res) {
   try {
     const user = req.user;
-    const isDemoMode = req.query.demo === "1" || req.query.demo === "true";
 
-    const [courses, bookings, pendingOrders] = await Promise.all([
-      Course.find({}),
+    const [courses, bookings, pendingOrders, settings] = await Promise.all([
+      Course.find({ isPublished: { $ne: false } }),
       LiveBooking.find({ userId: user._id }).sort({ createdAt: -1 }),
       Order.find({ userId: user._id, status: "pending" }).sort({
         createdAt: -1,
       }),
+      InstructorSettings.findOne({ key: "default" }),
     ]);
 
     const enrolledCourses = (user.enrolledCourses || []).map((entry) => {
@@ -216,23 +150,43 @@ async function getOverview(req, res) {
     const allBookings = [...pendingLiveOrders, ...formattedBookings];
 
     const userProfile = formatUserResponse(user);
-    const demoFallback = buildDemoOverviewExtras(userProfile);
+    const totalLecturesCompleted = enrolledCourses.reduce(
+      (sum, c) => sum + (Number(c.completedLectures) || 0),
+      0
+    );
+    const completedCoursesCount = enrolledCourses.filter(
+      (c) => Number(c.percentComplete) >= 100
+    ).length;
 
-    if (isDemoMode) {
-      return res.json({
-        ...demoFallback,
-        unlockedCourses:
-          allCourses.length > 0 ? allCourses : [demoFallback.activeCourse],
-        unlockedPatterns:
-          allPatterns.length > 1 ? allPatterns : demoFallback.unlockedPatterns,
-        liveBookings:
-          allBookings.length > 0
-            ? allBookings
-            : [demoFallback.upcomingLiveSession],
-        pendingOrders,
-        isDemoMode: true,
-      });
+    let nextLecture = null;
+    if (enrolledCourses.length > 0) {
+      const firstCourseDoc = courses.find(
+        (c) => c.slug === enrolledCourses[0].slug
+      );
+      const completedSet = new Set(enrolledCourses[0].completedLectureIds || []);
+      const flatLectures = (firstCourseDoc?.modules || []).flatMap(
+        (m) => m.lectures || []
+      );
+      const nextUnwatched = flatLectures.find((l) => !completedSet.has(l.id));
+      if (nextUnwatched) {
+        nextLecture = {
+          id: nextUnwatched.id,
+          title: nextUnwatched.title,
+          durationMins: Number(nextUnwatched.durationMins) || 12,
+        };
+      }
     }
+
+    const lmsTutorialVideo = settings?.lmsTutorialVideo?.youtubeId
+      ? {
+          title:
+            settings.lmsTutorialVideo.title ||
+            "How to Use MIMSY Crochet Portal",
+          youtubeId: settings.lmsTutorialVideo.youtubeId,
+          youtubeUrl: settings.lmsTutorialVideo.youtubeUrl || "",
+          description: settings.lmsTutorialVideo.description || "",
+        }
+      : null;
 
     return res.json({
       user: userProfile,
@@ -242,14 +196,16 @@ async function getOverview(req, res) {
       liveBookings: allBookings,
       unlockedPatterns: allPatterns,
       pendingOrders,
+      lmsTutorialVideo,
       stats: {
-        coursesInProgress: allCourses.length,
-        completedCourses: allCourses.filter((c) => c.percentComplete === 100)
-          .length,
-        totalHoursWatched: allCourses.length > 0 ? 18.5 : 1.5,
-        certificatesEarned: allCourses.length > 0 ? 2 : 0,
+        coursesInProgress: enrolledCourses.filter(
+          (c) => Number(c.percentComplete) < 100
+        ).length,
+        completedCourses: completedCoursesCount,
+        totalHoursWatched: Number((totalLecturesCompleted * 0.5).toFixed(1)),
+        certificatesEarned: completedCoursesCount,
       },
-      nextLecture: allCourses[0] ? demoFallback.nextLecture : null,
+      nextLecture,
       isDemoMode: false,
     });
   } catch (error) {

@@ -1,16 +1,89 @@
 const Pattern = require("../models/Pattern");
 const Order = require("../models/Order");
 
+function serializePublicPattern(pattern) {
+  const bPriceUsd = pattern.isFree
+    ? 0
+    : Number(pattern.beginnerTier?.priceUSD) || 0;
+  const bPricePkr = pattern.isFree
+    ? 0
+    : Number(pattern.beginnerTier?.pricePKR) || 0;
+
+  return {
+    id: String(pattern._id),
+    slug: pattern.slug,
+    title: pattern.title,
+    category: pattern.category,
+    hookSize: pattern.hookSize || "3.5mm hook",
+    yarnWeight: pattern.yarnWeight || "Cotton DK (Weight 3)",
+    estimatedTime: pattern.estimatedTime || "2–3 hours",
+    thumbnailUrl: pattern.thumbnailUrl || "",
+    isFree: Boolean(pattern.isFree),
+    downloadsCount: Number(pattern.downloadsCount) || 0,
+    priceUsd: bPriceUsd,
+    pricePkr: bPricePkr,
+    beginnerTier: pattern.beginnerTier || null,
+    advancedTier: pattern.advancedTier || null,
+    createdAt: pattern.createdAt,
+  };
+}
+
+/**
+ * GET /api/patterns/public
+ * Public catalog of all published patterns (100% admin-managed).
+ */
+async function getPublicPatterns(_req, res) {
+  try {
+    const patterns = await Pattern.find({
+      isPublished: { $ne: false },
+    }).sort({ createdAt: -1 });
+
+    return res.json({
+      patterns: patterns.map(serializePublicPattern),
+    });
+  } catch (error) {
+    return res.status(500).json({
+      message: "Failed to load patterns catalog.",
+      error: error.message,
+    });
+  }
+}
+
+/**
+ * GET /api/patterns/public/:slug
+ * Public detail lookup for a single published pattern.
+ */
+async function getPublicPatternBySlug(req, res) {
+  try {
+    const pattern = await Pattern.findOne({
+      slug: req.params.slug,
+      isPublished: { $ne: false },
+    });
+    if (!pattern) {
+      return res.status(404).json({ message: "Pattern not found." });
+    }
+    return res.json({ pattern: serializePublicPattern(pattern) });
+  } catch (error) {
+    return res.status(500).json({
+      message: "Failed to load pattern details.",
+      error: error.message,
+    });
+  }
+}
+
 /**
  * GET /api/patterns/student-library
- * Returns all Pattern records merged with the student's unlockedPatterns
+ * Returns all published Pattern records merged with the student's unlockedPatterns
  * (including stitch row progress) and pending receipt Orders.
  */
 async function getStudentLibrary(req, res) {
   try {
     const user = req.user;
     const [patterns, orders] = await Promise.all([
-      Pattern.find({}).sort({ isFree: -1, title: 1 }),
+      Pattern.find({ isPublished: { $ne: false } }).sort({
+        isFree: -1,
+        createdAt: -1,
+      }),
       Order.find({ userId: user._id, itemType: "pattern" }).sort({
         createdAt: -1,
       }),
@@ -341,6 +414,8 @@ async function togglePatternRowProgress(req, res) {
 }
 
 module.exports = {
+  getPublicPatterns,
+  getPublicPatternBySlug,
   getStudentLibrary,
   submitPatternPurchaseReceipt,
   verifyPatternOrder,
