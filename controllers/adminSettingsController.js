@@ -43,11 +43,6 @@ function buildReceivingAccountsPayload(settings) {
       accountTitle: rec.easyPaisa?.accountTitle || "Mimsy Crafts",
       mobileNumber: rec.easyPaisa?.mobileNumber || "0345-8492014",
     },
-    stripe: {
-      enabled: rec.stripe?.enabled !== false,
-      publishableKeyPreview:
-        rec.stripe?.publishableKeyPreview || "pk_live_mimsy_••••••••94a2",
-    },
   };
 }
 
@@ -171,10 +166,6 @@ async function updateGeneralAdminSettings(req, res) {
         easyPaisa: {
           ...curr.easyPaisa,
           ...(receivingAccounts.easyPaisa || {}),
-        },
-        stripe: {
-          ...curr.stripe,
-          ...(receivingAccounts.stripe || {}),
         },
       };
     }

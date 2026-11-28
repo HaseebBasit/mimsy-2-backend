@@ -1,5 +1,9 @@
 const InstructorSettings = require("../models/InstructorSettings");
 const LiveBooking = require("../models/LiveBooking");
+const {
+  isStripePaymentMethod,
+  normalizePaymentMethod,
+} = require("../utils/paymentMethod");
 
 async function getOrCreateInstructorSettings() {
   let settings = await InstructorSettings.findOne({ key: "default" });
@@ -75,7 +79,7 @@ function sanitizeLiveBooking(doc) {
     timeSlotGMT8: doc.timeSlotGMT8,
     timeSlotStudentLocal: doc.timeSlotStudentLocal || doc.timeSlotLocal || "",
     platform: doc.platform || "Google Meet",
-    paymentMethod: doc.paymentMethod || "bank_transfer",
+    paymentMethod: doc.paymentMethod || "JazzCash",
     transactionId: doc.transactionId || "",
     status: effectiveStatus,
     // Strictly hide meeting link and passcode unless booking is confirmed
@@ -181,19 +185,22 @@ async function bookLiveReceipt(req, res) {
       receiptImageUrl,
     } = req.body;
 
-    if (!topic || !dateStr || !timeSlotGMT8 || !transactionId) {
+    if (!topic || !dateStr || !timeSlotGMT8 || !transactionId || !receiptImageUrl) {
       return res.status(400).json({
         message:
-          "topic, dateStr, timeSlotGMT8, and transactionId are required.",
+          "topic, dateStr, timeSlotGMT8, transactionId, and receiptImageUrl are required.",
+      });
+    }
+
+    if (isStripePaymentMethod(paymentMethod)) {
+      return res.status(400).json({
+        message:
+          "Stripe / Card payments are disabled. Please pay via Local Bank, JazzCash, or EasyPaisa.",
       });
     }
 
     const normalizedPlatform = platform === "Zoom" ? "Zoom" : "Google Meet";
-    const normalizedMethod = ["bank_transfer", "jazzcash", "easypaisa", "stripe"].includes(
-      paymentMethod
-    )
-      ? paymentMethod
-      : "bank_transfer";
+    const normalizedMethod = normalizePaymentMethod(paymentMethod);
 
     const computedLocal =
       timeSlotStudentLocal || `${convertGMT8ToPKT(timeSlotGMT8)} (PKT)`;

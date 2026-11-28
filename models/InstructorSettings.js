@@ -76,13 +76,6 @@ const instructorSettingsSchema = new mongoose.Schema(
         accountTitle: { type: String, default: "Mimsy Crafts" },
         mobileNumber: { type: String, default: "0345-8492014" },
       },
-      stripe: {
-        enabled: { type: Boolean, default: true },
-        publishableKeyPreview: {
-          type: String,
-          default: "pk_live_mimsy_••••••••94a2",
-        },
-      },
     },
     paymentInstructionsNote: {
       type: String,

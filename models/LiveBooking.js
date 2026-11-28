@@ -61,8 +61,8 @@ const liveBookingSchema = new mongoose.Schema(
     },
     paymentMethod: {
       type: String,
-      enum: ["bank_transfer", "jazzcash", "easypaisa", "stripe"],
-      default: "bank_transfer",
+      enum: ["Local Bank", "JazzCash", "EasyPaisa"],
+      default: "JazzCash",
     },
     transactionId: {
       type: String,

@@ -1,5 +1,9 @@
 const Pattern = require("../models/Pattern");
 const Order = require("../models/Order");
+const {
+  isStripePaymentMethod,
+  normalizePaymentMethod,
+} = require("../utils/paymentMethod");
 
 function serializePublicPattern(pattern) {
   const bPriceUsd = pattern.isFree
@@ -179,9 +183,17 @@ async function submitPatternPurchaseReceipt(req, res) {
     const { tier = "beginner", paymentMethod, transactionId, receiptImageUrl } =
       req.body;
 
-    if (!transactionId || !String(transactionId).trim()) {
+    if (!transactionId || !String(transactionId).trim() || !receiptImageUrl) {
       return res.status(400).json({
-        message: "Transaction ID / Reference Number is required.",
+        message:
+          "Transaction ID / Reference Number and payment receipt screenshot are required.",
+      });
+    }
+
+    if (isStripePaymentMethod(paymentMethod)) {
+      return res.status(400).json({
+        message:
+          "Stripe / Card payments are disabled. Please pay via Local Bank, JazzCash, or EasyPaisa.",
       });
     }
 
@@ -196,11 +208,7 @@ async function submitPatternPurchaseReceipt(req, res) {
         ? pattern.advancedTier || pattern.beginnerTier
         : pattern.beginnerTier || pattern.advancedTier;
 
-    const normalizedMethod = ["bank_transfer", "jazzcash", "easypaisa"].includes(
-      paymentMethod
-    )
-      ? paymentMethod
-      : "bank_transfer";
+    const normalizedMethod = normalizePaymentMethod(paymentMethod);
 
     const order = await Order.create({
       userId: req.user._id,

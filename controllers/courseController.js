@@ -1,6 +1,10 @@
 const Course = require("../models/Course");
 const Order = require("../models/Order");
 const StitchQuestion = require("../models/StitchQuestion");
+const {
+  isStripePaymentMethod,
+  normalizePaymentMethod,
+} = require("../utils/paymentMethod");
 
 function buildEffectiveCourseModules(course) {
   if (Array.isArray(course.modules) && course.modules.length > 0) {
@@ -164,9 +168,17 @@ async function submitPurchaseReceipt(req, res) {
     const { slug } = req.params;
     const { paymentMethod, transactionId, receiptImageUrl } = req.body;
 
-    if (!transactionId || !String(transactionId).trim()) {
+    if (!transactionId || !String(transactionId).trim() || !receiptImageUrl) {
       return res.status(400).json({
-        message: "Transaction ID / Reference Number is required.",
+        message:
+          "Transaction ID / Reference Number and payment receipt screenshot are required.",
+      });
+    }
+
+    if (isStripePaymentMethod(paymentMethod)) {
+      return res.status(400).json({
+        message:
+          "Stripe / Card payments are disabled. Please pay via Local Bank, JazzCash, or EasyPaisa.",
       });
     }
 
@@ -175,11 +187,7 @@ async function submitPurchaseReceipt(req, res) {
       return res.status(404).json({ message: "Course not found." });
     }
 
-    const normalizedMethod = ["bank_transfer", "jazzcash", "easypaisa"].includes(
-      paymentMethod
-    )
-      ? paymentMethod
-      : "bank_transfer";
+    const normalizedMethod = normalizePaymentMethod(paymentMethod);
 
     const order = await Order.create({
       userId: req.user._id,

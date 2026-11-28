@@ -2,12 +2,10 @@ const Order = require("../models/Order");
 const LiveBooking = require("../models/LiveBooking");
 const InstructorSettings = require("../models/InstructorSettings");
 const { unlockOrderOnStudentAccount } = require("./adminController");
+const { normalizePaymentMethod } = require("../utils/paymentMethod");
 
 function formatPaymentMethod(method) {
-  if (method === "jazzcash") return "JazzCash";
-  if (method === "easypaisa") return "EasyPaisa";
-  if (method === "stripe") return "Stripe";
-  return "Local Bank";
+  return normalizePaymentMethod(method);
 }
 
 function buildOrderCode(idStr) {
@@ -95,11 +93,9 @@ async function buildUnifiedLedgerRecords({ status = "all", search = "", range = 
 
   const counts = {
     all: ranged.length,
-    pendingManualReceipts: ranged.filter((i) => i.status === "pending").length,
-    stripeAutoApproved: ranged.filter(
-      (i) => i.paymentMethod === "Stripe" && i.status === "approved"
-    ).length,
-    refundsOrFlagged: ranged.filter((i) => i.status === "rejected").length,
+    pending: ranged.filter((i) => i.status === "pending").length,
+    approved: ranged.filter((i) => i.status === "approved").length,
+    rejected: ranged.filter((i) => i.status === "rejected").length,
   };
 
   const q = String(search || "").trim().toLowerCase();
@@ -111,9 +107,7 @@ async function buildUnifiedLedgerRecords({ status = "all", search = "", range = 
           ? item.status === "approved"
           : status === "rejected"
             ? item.status === "rejected"
-            : status === "stripe"
-              ? item.paymentMethod === "Stripe" && item.status === "approved"
-              : true;
+            : true;
 
     if (!matchesStatus) return false;
     if (!q) return true;
@@ -176,7 +170,7 @@ async function verifyAdminOrder(req, res) {
           status: order.status,
           adminNote: order.adminNote || "",
         },
-        pendingManualReceipts: ledger.counts.pendingManualReceipts,
+        pendingManualReceipts: ledger.counts.pending,
       });
     }
 
@@ -217,7 +211,7 @@ async function verifyAdminOrder(req, res) {
         status: booking.status === "rejected" ? "rejected" : "approved",
         adminNote: adminNote || "",
       },
-      pendingManualReceipts: ledger.counts.pendingManualReceipts,
+      pendingManualReceipts: ledger.counts.pending,
     });
   } catch (error) {
     return res.status(500).json({

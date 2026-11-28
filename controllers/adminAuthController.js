@@ -137,7 +137,7 @@ async function getAdminMe(req, res) {
       timezone: "Asia/Shanghai (GMT+8)",
       sslActive: true,
       systemSyncStatus: "Active",
-      connectedPlatforms: ["Google Meet", "Zoom", "Stripe"],
+      connectedPlatforms: ["Google Meet", "Zoom"],
     },
   });
 }

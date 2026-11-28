@@ -3,6 +3,10 @@ const Pattern = require("../models/Pattern");
 const Course = require("../models/Course");
 const LiveBooking = require("../models/LiveBooking");
 const { uploadReceiptToCloudinary } = require("../config/cloudinary");
+const {
+  isStripePaymentMethod,
+  normalizePaymentMethod,
+} = require("../utils/paymentMethod");
 
 async function unlockOrderForUser(user, order, extraSlotData = {}) {
   if (order.itemType === "pattern") {
@@ -96,10 +100,8 @@ async function checkout(req, res) {
       amountPKR,
       paymentMethod,
       receiptImageUrl,
+      transactionId,
       transactionRef,
-      slot,
-      platform,
-      topic,
     } = req.body;
 
     if (!itemType || !itemId || !paymentMethod) {
@@ -108,8 +110,23 @@ async function checkout(req, res) {
       });
     }
 
-    const isStripe = paymentMethod === "stripe";
-    const status = isStripe ? "approved" : "pending";
+    if (isStripePaymentMethod(paymentMethod)) {
+      return res.status(400).json({
+        message:
+          "Stripe / Card payments are disabled. Please pay via Local Bank, JazzCash, or EasyPaisa.",
+      });
+    }
+
+    const cleanTrx = String(transactionId || transactionRef || "").trim();
+    const cleanReceipt = String(receiptImageUrl || "").trim();
+    if (!cleanTrx || !cleanReceipt) {
+      return res.status(400).json({
+        message:
+          "Transaction ID (TID) and Cloudinary payment receipt screenshot are required.",
+      });
+    }
+
+    const normalizedMethod = normalizePaymentMethod(paymentMethod);
 
     const order = await Order.create({
       userId: req.user._id,
@@ -119,24 +136,16 @@ async function checkout(req, res) {
       tier: tier || "standard",
       amountUSD: Number(amountUSD) || 0,
       amountPKR: Number(amountPKR) || 0,
-      paymentMethod: isStripe ? "stripe" : "local_transfer",
-      receiptImageUrl: receiptImageUrl || "",
-      transactionRef: transactionRef || "",
-      status,
+      paymentMethod: normalizedMethod,
+      receiptImageUrl: cleanReceipt,
+      transactionId: cleanTrx,
+      transactionRef: cleanTrx,
+      status: "pending",
     });
-
-    if (isStripe) {
-      await unlockOrderForUser(req.user, order, { slot, platform, topic });
-    }
 
     return res.status(201).json({
       orderId: String(order._id),
-      status:
-        status === "approved"
-          ? itemType === "live_session"
-            ? "Confirmed"
-            : "Unlocked"
-          : "Pending Verification",
+      status: "Pending Verification",
       order,
     });
   } catch (error) {
@@ -215,15 +224,14 @@ async function uploadReceiptOrder(req, res) {
       });
     }
 
-    const normalizedMethod = [
-      "bank_transfer",
-      "jazzcash",
-      "easypaisa",
-      "stripe",
-      "local_transfer",
-    ].includes(paymentMethod)
-      ? paymentMethod
-      : "bank_transfer";
+    if (isStripePaymentMethod(paymentMethod)) {
+      return res.status(400).json({
+        message:
+          "Stripe / Card payments are disabled. Please pay via Local Bank, JazzCash, or EasyPaisa.",
+      });
+    }
+
+    const normalizedMethod = normalizePaymentMethod(paymentMethod);
 
     let courseDocId;
     let resolvedTitle = itemTitle || itemId;
