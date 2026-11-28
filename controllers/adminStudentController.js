@@ -23,16 +23,20 @@ async function getAdminStudentProgress(_req, res) {
         avatarUrl: student.avatarUrl || "",
         skillLevel: student.skillLevel || "Beginner",
         enrolledCourseTitle:
-          primaryCourse?.title || "Basic Crochet Masterclass",
+          primaryCourse?.title || "No active course yet",
         percentComplete: primaryCourse?.percentComplete ?? 0,
         completedLecturesCount: primaryCourse?.completedLectureIds?.length ?? 0,
-        totalLecturesCount: primaryCourse?.totalLectures ?? 20,
-        lastWatchedLecture:
-          primaryCourse?.lastWatchedLectureTitle || "Lecture 1 - Getting Started",
-        estimatedCompletionDate:
-          (primaryCourse?.percentComplete ?? 0) >= 85
-            ? "Dec 04, 2026"
-            : "Dec 18, 2026",
+        totalLecturesCount: primaryCourse?.totalLectures ?? 0,
+        lastWatchedLecture: primaryCourse
+          ? primaryCourse.lastWatchedLectureTitle || "Not started yet"
+          : "No lectures watched yet",
+        estimatedCompletionDate: !primaryCourse
+          ? "N/A"
+          : (primaryCourse.percentComplete ?? 0) >= 100
+            ? "Completed"
+            : (primaryCourse.percentComplete ?? 0) >= 85
+              ? "Nearly Complete"
+              : "In Progress",
         unlockedPatternsCount: (student.unlockedPatterns || []).length,
         unlockedPatterns: (student.unlockedPatterns || []).map((p) => ({
           slug: p.slug,
@@ -67,7 +71,7 @@ async function getAdminStudentProgress(_req, res) {
             enrolledPercents.reduce((sum, v) => sum + v, 0) /
               enrolledPercents.length
           )
-        : 74;
+        : 0;
 
     const sortedQuestions = [...questions]
       .sort((a, b) => {
@@ -97,10 +101,17 @@ async function getAdminStudentProgress(_req, res) {
       (q) => q.status === "pending"
     ).length;
 
+    const trendLabel =
+      students.length === 0
+        ? "No students enrolled yet"
+        : `${enrolledPercents.length} active course enrollment${
+            enrolledPercents.length === 1 ? "" : "s"
+          }`;
+
     return res.json({
       kpis: {
         avgCompletionRate,
-        trendLabel: "+4.2% from last month",
+        trendLabel,
         activeLearnersThisWeek: students.length,
         unansweredQuestionsCount,
       },

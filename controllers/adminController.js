@@ -4,6 +4,7 @@ const Pattern = require("../models/Pattern");
 const Course = require("../models/Course");
 const LiveBooking = require("../models/LiveBooking");
 const InstructorSettings = require("../models/InstructorSettings");
+const StitchQuestion = require("../models/StitchQuestion");
 
 async function unlockOrderOnStudentAccount(order) {
   const student = await User.findById(order.userId);
@@ -133,6 +134,7 @@ async function getAdminOverview(_req, res) {
       studentUsers,
       totalPatterns,
       totalCourses,
+      stitchQuestionDocs,
     ] = await Promise.all([
       Order.find({ status: "approved" }),
       Order.find({ status: "pending" })
@@ -151,6 +153,7 @@ async function getAdminOverview(_req, res) {
       ),
       Pattern.countDocuments(),
       Course.countDocuments(),
+      StitchQuestion.find().sort({ createdAt: -1 }).limit(4),
     ]);
 
     const totalUSD = approvedOrders.reduce(
@@ -214,15 +217,24 @@ async function getAdminOverview(_req, res) {
       id: String(b._id),
       studentName: b.studentName || b.userId?.name || "Student",
       topic: b.topic || "1-on-1 Crochet Troubleshooting",
-      dateStr: b.dateStr || b.dateLabel || "Thursday, Dec 17, 2026",
-      timeSlotGMT8: b.timeSlotGMT8,
-      timeSlotStudentLocal: b.timeSlotStudentLocal || b.timeSlotLocal,
+      dateStr: b.dateStr || b.dateLabel || "TBD",
+      timeSlotGMT8: b.timeSlotGMT8 || "",
+      timeSlotStudentLocal: b.timeSlotStudentLocal || b.timeSlotLocal || "",
       platform: b.platform || "Google Meet",
-      meetingLink: b.meetingLink || "https://meet.google.com/mimsy-crochet-live",
-      meetingPasscode: b.meetingPasscode || b.passcode || "813740",
+      meetingLink: b.meetingLink || "",
+      meetingPasscode: b.meetingPasscode || b.passcode || "",
     }));
 
-    const recentStitchQuestions = [];
+    const recentStitchQuestions = (stitchQuestionDocs || []).map((q) => ({
+      id: String(q._id),
+      studentName: q.studentName || "Student",
+      topicTitle: q.courseTitle
+        ? `${q.courseTitle} • ${q.lectureTitle || "Lesson"}`
+        : q.lectureTitle || "Stitch Question",
+      questionOrNote: q.questionText,
+      createdAt: q.createdAt,
+    }));
+
     for (const st of studentUsers) {
       for (const note of st.savedStitchNotes || []) {
         recentStitchQuestions.push({
@@ -239,16 +251,25 @@ async function getAdminOverview(_req, res) {
         new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
     );
 
+    const approvedCount = approvedOrders.length;
+    const growthLabel =
+      approvedCount === 0
+        ? "No approved orders yet"
+        : `${approvedCount} approved order${approvedCount === 1 ? "" : "s"}`;
+
     return res.json({
       revenue: {
         totalUSD,
         totalPKR,
-        growthLabel: "+18.4% this month",
+        growthLabel,
       },
       activeStudents: {
         totalCount: studentUsers.length,
-        activeThisWeek: Math.max(studentUsers.length, 1),
-        label: "Beginner & Advanced Tiers",
+        activeThisWeek: studentUsers.length,
+        label:
+          studentUsers.length === 0
+            ? "No students registered yet"
+            : "Beginner & Advanced Tiers",
       },
       pendingReceiptsCount:
         totalPendingOrdersCount + totalPendingBookingsCount,

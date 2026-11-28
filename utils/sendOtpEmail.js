@@ -8,14 +8,24 @@ function escapeHtml(text) {
     .replace(/"/g, "&quot;");
 }
 
+function isPlaceholderCredential(value) {
+  const lower = String(value || "").toLowerCase().trim();
+  if (!lower) return true;
+  return (
+    lower.includes("your-app-password") ||
+    lower.includes("your-email") ||
+    lower.includes("changeme") ||
+    lower.includes("placeholder") ||
+    lower === "example@example.com"
+  );
+}
+
 function getTransporter() {
   const user = String(process.env.SMTP_USER || "").trim();
   const pass = String(process.env.SMTP_PASS || "").trim();
 
-  if (!user || !pass) {
-    throw new Error(
-      "Email service is not configured (missing SMTP_USER / SMTP_PASS in server environment)."
-    );
+  if (isPlaceholderCredential(user) || isPlaceholderCredential(pass)) {
+    return null;
   }
 
   const host = String(process.env.SMTP_HOST || "smtp.gmail.com").trim();
@@ -37,9 +47,20 @@ function getTransporter() {
 
 /**
  * Sends a MIMSY-branded 6-digit verification OTP email for new student signups.
+ * Safely logs the OTP to the server console if SMTP credentials are not yet configured.
  */
 async function sendVerificationOtpEmail({ toEmail, studentName, otpCode }) {
-  const { user, transporter } = getTransporter();
+  const transportConfig = getTransporter();
+  if (!transportConfig) {
+    console.log(
+      `[MIMSY OTP DEV FALLBACK] SMTP_USER/SMTP_PASS not configured — Email: ${toEmail} | Name: ${
+        studentName || "Maker"
+      } | 6-Digit OTP: ${otpCode}`
+    );
+    return { deliveredVia: "console", devFallback: true };
+  }
+
+  const { user, transporter } = transportConfig;
   const safeName = escapeHtml(studentName || "Maker");
   const safeCode = escapeHtml(otpCode);
 
@@ -90,6 +111,8 @@ async function sendVerificationOtpEmail({ toEmail, studentName, otpCode }) {
     text: `Hi ${studentName || "Maker"},\n\nYour MIMSY Crochet Studio verification code is: ${otpCode}\n\nThis code expires in 10 minutes.\n`,
     html,
   });
+
+  return { deliveredVia: "smtp", devFallback: false };
 }
 
 module.exports = {
