@@ -1,0 +1,362 @@
+const Course = require("../models/Course");
+const Order = require("../models/Order");
+const StitchQuestion = require("../models/StitchQuestion");
+
+/**
+ * GET /api/courses/student-catalog
+ * Returns all published courses with the authenticated student's exact status
+ * ('unlocked' | 'pending' | 'locked'), progress, and pending receipt details.
+ */
+async function getStudentCatalog(req, res) {
+  try {
+    const user = req.user;
+    const [courses, orders] = await Promise.all([
+      Course.find({}).sort({ priceUSD: 1 }),
+      Order.find({
+        userId: user._id,
+        itemType: "course",
+      }).sort({ createdAt: -1 }),
+    ]);
+
+    const catalog = courses.map((course) => {
+      const enrolled = (user.enrolledCourses || []).find(
+        (e) =>
+          e.slug === course.slug ||
+          (e.courseId && String(e.courseId) === String(course._id))
+      );
+
+      const latestOrder = orders.find(
+        (o) =>
+          o.itemId === course.slug ||
+          (o.courseId && String(o.courseId) === String(course._id))
+      );
+
+      let enrollmentStatus = "locked";
+      if (enrolled || latestOrder?.status === "approved") {
+        enrollmentStatus = "unlocked";
+      } else if (latestOrder?.status === "pending") {
+        enrollmentStatus = "pending";
+      }
+
+      const totalLectures =
+        course.totalLectures ||
+        course.modules.reduce((sum, m) => sum + m.lectures.length, 0);
+
+      return {
+        id: String(course._id),
+        title: course.title,
+        slug: course.slug,
+        level: course.level,
+        description: course.description,
+        priceUSD: course.priceUSD,
+        pricePKR: course.pricePKR,
+        totalLectures,
+        totalHours: course.totalHours,
+        pdfCount: course.pdfCount,
+        modules: course.modules,
+        enrollmentStatus,
+        percentComplete: enrolled?.percentComplete ?? 0,
+        completedLectureIds: enrolled?.completedLectureIds ?? [],
+        lastWatchedLectureId: enrolled?.lastWatchedLectureId ?? "",
+        lastWatchedLectureTitle: enrolled?.lastWatchedLectureTitle ?? "",
+        pendingOrder:
+          enrollmentStatus === "pending" && latestOrder
+            ? {
+                orderId: String(latestOrder._id),
+                paymentMethod: latestOrder.paymentMethod,
+                transactionId:
+                  latestOrder.transactionId || latestOrder.transactionRef,
+                submittedAt: latestOrder.createdAt,
+              }
+            : null,
+      };
+    });
+
+    return res.json({ courses: catalog });
+  } catch (error) {
+    return res.status(500).json({
+      message: "Failed to load student course catalog.",
+      error: error.message,
+    });
+  }
+}
+
+/**
+ * POST /api/courses/:slug/purchase-receipt
+ * Saves a manual transfer receipt (Bank Transfer / JazzCash / EasyPaisa)
+ * with status 'pending' for admin review.
+ */
+async function submitPurchaseReceipt(req, res) {
+  try {
+    const { slug } = req.params;
+    const { paymentMethod, transactionId, receiptImageUrl } = req.body;
+
+    if (!transactionId || !String(transactionId).trim()) {
+      return res.status(400).json({
+        message: "Transaction ID / Reference Number is required.",
+      });
+    }
+
+    const course = await Course.findOne({ slug });
+    if (!course) {
+      return res.status(404).json({ message: "Course not found." });
+    }
+
+    const normalizedMethod = ["bank_transfer", "jazzcash", "easypaisa"].includes(
+      paymentMethod
+    )
+      ? paymentMethod
+      : "bank_transfer";
+
+    const order = await Order.create({
+      userId: req.user._id,
+      courseId: course._id,
+      itemType: "course",
+      itemId: course.slug,
+      itemTitle: course.title,
+      tier: course.level,
+      amountUSD: course.priceUSD,
+      amountPKR: course.pricePKR,
+      paymentMethod: normalizedMethod,
+      transactionId: String(transactionId).trim(),
+      transactionRef: String(transactionId).trim(),
+      receiptImageUrl: receiptImageUrl || "",
+      status: "pending",
+    });
+
+    return res.status(201).json({
+      message: "Payment screenshot submitted for verification.",
+      enrollmentStatus: "pending",
+      order: {
+        orderId: String(order._id),
+        paymentMethod: order.paymentMethod,
+        transactionId: order.transactionId,
+        submittedAt: order.createdAt,
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      message: "Could not submit payment receipt.",
+      error: error.message,
+    });
+  }
+}
+
+/**
+ * PATCH /api/courses/orders/:orderId/verify
+ * Approves or rejects a pending course receipt order and unlocks the course
+ * inside User.enrolledCourses on approval.
+ */
+async function verifyCourseOrder(req, res) {
+  try {
+    const { orderId } = req.params;
+    const { action = "approve", adminNote = "" } = req.body || {};
+
+    const order = await Order.findById(orderId);
+    if (!order) {
+      return res.status(404).json({ message: "Order not found." });
+    }
+
+    if (
+      String(order.userId) !== String(req.user._id) &&
+      req.user.role !== "admin"
+    ) {
+      return res.status(403).json({ message: "Not authorized for this order." });
+    }
+
+    if (action === "reject") {
+      order.status = "rejected";
+      order.adminNote = adminNote;
+      await order.save();
+      return res.json({ enrollmentStatus: "locked", order });
+    }
+
+    order.status = "approved";
+    order.adminNote = adminNote;
+    await order.save();
+
+    const course =
+      (order.courseId && (await Course.findById(order.courseId))) ||
+      (await Course.findOne({ slug: order.itemId }));
+
+    if (course) {
+      const alreadyEnrolled = (req.user.enrolledCourses || []).some(
+        (c) =>
+          c.slug === course.slug ||
+          (c.courseId && String(c.courseId) === String(course._id))
+      );
+
+      if (!alreadyEnrolled) {
+        const firstLecture = course.modules?.[0]?.lectures?.[0];
+        req.user.enrolledCourses.unshift({
+          courseId: course._id,
+          title: course.title,
+          slug: course.slug,
+          level: course.level,
+          totalLectures:
+            course.totalLectures ||
+            course.modules.reduce((sum, m) => sum + m.lectures.length, 0),
+          completedLectureIds: [],
+          lastWatchedLectureId: firstLecture?.id || "",
+          lastWatchedLectureTitle: firstLecture?.title || "",
+          percentComplete: 0,
+        });
+        await req.user.save();
+      }
+    }
+
+    return res.json({
+      message: "Course order approved and unlocked.",
+      enrollmentStatus: "unlocked",
+      order,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      message: "Could not verify course order.",
+      error: error.message,
+    });
+  }
+}
+
+/**
+ * PATCH /api/courses/:slug/lectures/:lectureId/toggle
+ * Verifies the user has unlocked access to :slug, toggles lecture completion,
+ * recalculates percentComplete, and persists to MongoDB.
+ */
+async function toggleCourseLecture(req, res) {
+  try {
+    const { slug, lectureId } = req.params;
+    const { lectureTitle } = req.body || {};
+
+    const enrolled = (req.user.enrolledCourses || []).find(
+      (c) => c.slug === slug
+    );
+
+    if (!enrolled) {
+      return res.status(403).json({
+        message: "You must unlock this course before tracking lecture progress.",
+      });
+    }
+
+    const courseDoc = await Course.findOne({ slug });
+    const totalLectures =
+      courseDoc?.totalLectures ||
+      enrolled.totalLectures ||
+      (courseDoc
+        ? courseDoc.modules.reduce((sum, m) => sum + m.lectures.length, 0)
+        : 20);
+
+    const idx = enrolled.completedLectureIds.indexOf(lectureId);
+    if (idx >= 0) {
+      enrolled.completedLectureIds.splice(idx, 1);
+    } else {
+      enrolled.completedLectureIds.push(lectureId);
+    }
+
+    enrolled.lastWatchedLectureId = lectureId;
+    if (lectureTitle) {
+      enrolled.lastWatchedLectureTitle = lectureTitle;
+    }
+    enrolled.percentComplete = Math.min(
+      100,
+      Math.round(
+        (enrolled.completedLectureIds.length / Math.max(1, totalLectures)) * 100
+      )
+    );
+
+    await req.user.save();
+
+    return res.json({
+      courseSlug: enrolled.slug,
+      completedLectureIds: enrolled.completedLectureIds,
+      lastWatchedLectureId: enrolled.lastWatchedLectureId,
+      lastWatchedLectureTitle: enrolled.lastWatchedLectureTitle,
+      percentComplete: enrolled.percentComplete,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      message: "Could not toggle lecture progress.",
+      error: error.message,
+    });
+  }
+}
+
+async function getCourseQuestions(req, res) {
+  try {
+    const questions = await StitchQuestion.find({
+      courseSlug: req.params.slug,
+    }).sort({ createdAt: -1 });
+
+    return res.json({
+      questions: questions.map((q) => ({
+        id: String(q._id),
+        studentName: q.studentName,
+        lectureTitle: q.lectureTitle,
+        timestampLabel: q.timestampLabel,
+        questionText: q.questionText,
+        instructorReply: q.instructorReply || "",
+        status: q.status,
+        repliedAt: q.repliedAt,
+        createdAt: q.createdAt,
+      })),
+    });
+  } catch (error) {
+    return res.status(500).json({
+      message: "Could not load lecture questions.",
+      error: error.message,
+    });
+  }
+}
+
+async function postCourseQuestion(req, res) {
+  try {
+    const { slug } = req.params;
+    const { lectureTitle, timestampLabel, questionText } = req.body;
+    if (!questionText || !String(questionText).trim()) {
+      return res
+        .status(400)
+        .json({ message: "questionText is required." });
+    }
+
+    const course = await Course.findOne({ slug });
+    const created = await StitchQuestion.create({
+      userId: req.user._id,
+      studentName: req.user.name || "Student",
+      studentEmail: req.user.email || "",
+      courseTitle: course?.title || slug,
+      courseSlug: slug,
+      lectureTitle: String(lectureTitle || "Course Lecture").trim(),
+      timestampLabel: String(timestampLabel || "00:00").trim(),
+      questionText: String(questionText).trim(),
+      status: "pending",
+    });
+
+    return res.status(201).json({
+      question: {
+        id: String(created._id),
+        studentName: created.studentName,
+        lectureTitle: created.lectureTitle,
+        timestampLabel: created.timestampLabel,
+        questionText: created.questionText,
+        instructorReply: created.instructorReply || "",
+        status: created.status,
+        repliedAt: created.repliedAt,
+        createdAt: created.createdAt,
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      message: "Could not submit stitch question.",
+      error: error.message,
+    });
+  }
+}
+
+module.exports = {
+  getStudentCatalog,
+  submitPurchaseReceipt,
+  verifyCourseOrder,
+  toggleCourseLecture,
+  getCourseQuestions,
+  postCourseQuestion,
+};

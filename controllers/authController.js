@@ -15,13 +15,17 @@ function formatUserResponse(user) {
     name: user.name,
     email: user.email,
     role: user.role,
-    skillLevel: user.skillLevel,
+    skillLevel: user.skillLevel === "Advanced" ? "Advanced" : "Beginner",
+    timezone: user.timezone || "Asia/Karachi",
+    avatarUrl: user.avatarUrl || "",
+    twoFactorEnabled: Boolean(user.twoFactorEnabled),
+    activeDays: user.activeDays ?? 12,
   };
 }
 
 async function register(req, res) {
   try {
-    const { name, email, password, skillLevel } = req.body;
+    const { name, email, password, skillLevel, timezone } = req.body;
 
     if (!name || !email || !password) {
       return res
@@ -39,7 +43,7 @@ async function register(req, res) {
 
     const passwordHash = await bcrypt.hash(String(password), 10);
     const normalizedSkill =
-      String(skillLevel).toLowerCase() === "advanced" ? "advanced" : "beginner";
+      String(skillLevel).toLowerCase() === "advanced" ? "Advanced" : "Beginner";
 
     const user = await User.create({
       name: String(name).trim(),
@@ -47,6 +51,8 @@ async function register(req, res) {
       passwordHash,
       role: "student",
       skillLevel: normalizedSkill,
+      timezone: timezone || "Asia/Karachi",
+      activeDays: 12,
     });
 
     await seedStarterUserLibrary(user);
@@ -105,4 +111,5 @@ module.exports = {
   register,
   login,
   getMe,
+  formatUserResponse,
 };

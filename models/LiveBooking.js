@@ -1,5 +1,14 @@
 const mongoose = require("mongoose");
 
+const checklistItemSchema = new mongoose.Schema(
+  {
+    id: { type: String, required: true },
+    label: { type: String, required: true },
+    done: { type: Boolean, default: false },
+  },
+  { _id: false }
+);
+
 const liveBookingSchema = new mongoose.Schema(
   {
     userId: {
@@ -7,13 +16,31 @@ const liveBookingSchema = new mongoose.Schema(
       ref: "User",
       required: true,
     },
+    studentName: {
+      type: String,
+      default: "",
+      trim: true,
+    },
     topic: {
       type: String,
-      default: "Reviewing Amigurumi Decreases",
+      default: "Amigurumi Decreases & Tension Check",
+      trim: true,
+    },
+    mentorName: {
+      type: String,
+      default: "Mimsy",
+    },
+    patternSlug: {
+      type: String,
+      default: "",
     },
     dateStr: {
       type: String,
-      required: true,
+      default: "",
+    },
+    dateLabel: {
+      type: String,
+      default: "",
     },
     timeSlotGMT8: {
       type: String,
@@ -21,25 +48,84 @@ const liveBookingSchema = new mongoose.Schema(
     },
     timeSlotStudentLocal: {
       type: String,
-      required: true,
+      default: "",
+    },
+    timeSlotLocal: {
+      type: String,
+      default: "",
     },
     platform: {
       type: String,
       enum: ["Google Meet", "Zoom"],
       default: "Google Meet",
     },
-    meetingLink: {
+    paymentMethod: {
       type: String,
-      default: "https://meet.google.com/mimsy-stitch-1on1",
+      enum: ["bank_transfer", "jazzcash", "easypaisa", "stripe"],
+      default: "bank_transfer",
     },
-    instructorNotes: {
+    transactionId: {
+      type: String,
+      default: "",
+    },
+    receiptImageUrl: {
+      type: String,
+      default: "",
+    },
+    receiptPublicId: {
       type: String,
       default: "",
     },
     status: {
       type: String,
-      enum: ["upcoming", "completed"],
-      default: "upcoming",
+      enum: [
+        "pending_verification",
+        "confirmed",
+        "completed",
+        "rejected",
+        "upcoming",
+      ],
+      default: "pending_verification",
+    },
+    meetingLink: {
+      type: String,
+      default: "",
+    },
+    meetingId: {
+      type: String,
+      default: "",
+    },
+    meetingPasscode: {
+      type: String,
+      default: "",
+    },
+    passcode: {
+      type: String,
+      default: "",
+    },
+    instructorNotes: {
+      type: String,
+      default: "",
+    },
+    postClassChecklist: {
+      type: [checklistItemSchema],
+      default: [
+        {
+          id: "chk-1",
+          label: "Practice invisible decreases (front loops only) for clean shaping",
+          done: false,
+        },
+        {
+          id: "chk-2",
+          label: "Check stitch tension gauge after row 15 before stuffing",
+          done: false,
+        },
+        {
+          id: "chk-3",
+          label: "Upload progress photo inside your course checklist",
+          done: false,
+        },
+      ],
     },
   },
   { timestamps: true }

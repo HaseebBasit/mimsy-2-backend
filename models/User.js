@@ -10,8 +10,36 @@ const unlockedPatternSchema = new mongoose.Schema(
     title: { type: String, required: true },
     tier: {
       type: String,
-      enum: ["beginner", "advanced", "free"],
+      enum: ["free", "beginner", "advanced"],
       default: "beginner",
+    },
+    hookSize: { type: String, default: "3.5mm hook" },
+    pdfUrl: { type: String, default: "" },
+    youtubeId: { type: String, default: "" },
+    status: {
+      type: String,
+      enum: ["unlocked", "pending_review"],
+      default: "unlocked",
+    },
+    completedRows: {
+      type: [Number],
+      default: [],
+    },
+    currentRow: {
+      type: Number,
+      default: 1,
+    },
+    totalRows: {
+      type: Number,
+      default: 8,
+    },
+    percentComplete: {
+      type: Number,
+      default: 0,
+    },
+    lastPracticedAt: {
+      type: Date,
+      default: Date.now,
     },
     unlockedAt: {
       type: Date,
@@ -21,14 +49,16 @@ const unlockedPatternSchema = new mongoose.Schema(
   { _id: false }
 );
 
-const courseProgressSchema = new mongoose.Schema(
+const enrolledCourseSchema = new mongoose.Schema(
   {
     courseId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Course",
     },
-    courseSlug: { type: String, required: true },
-    courseTitle: { type: String, required: true },
+    title: { type: String, required: true },
+    slug: { type: String, required: true },
+    level: { type: String, default: "Beginner to Intermediate" },
+    totalLectures: { type: Number, default: 20 },
     completedLectureIds: {
       type: [String],
       default: [],
@@ -73,15 +103,51 @@ const userSchema = new mongoose.Schema({
   },
   skillLevel: {
     type: String,
-    enum: ["beginner", "advanced"],
-    default: "beginner",
+    enum: ["Beginner", "Advanced"],
+    default: "Beginner",
+  },
+  timezone: {
+    type: String,
+    default: "Asia/Karachi",
+  },
+  avatarUrl: {
+    type: String,
+    default: "",
+  },
+  twoFactorEnabled: {
+    type: Boolean,
+    default: false,
+  },
+  activeDays: {
+    type: Number,
+    default: 12,
   },
   unlockedPatterns: {
     type: [unlockedPatternSchema],
     default: [],
   },
-  courseProgress: {
-    type: [courseProgressSchema],
+  enrolledCourses: {
+    type: [enrolledCourseSchema],
+    default: [],
+  },
+  bookmarkedResourceIds: {
+    type: [mongoose.Schema.Types.ObjectId],
+    ref: "ResourceItem",
+    default: [],
+  },
+  savedStitchNotes: {
+    type: [
+      new mongoose.Schema(
+        {
+          id: { type: String, required: true },
+          topicTitle: { type: String, required: true, trim: true },
+          questionOrNote: { type: String, required: true, trim: true },
+          instructorReply: { type: String, default: "" },
+          createdAt: { type: Date, default: Date.now },
+        },
+        { _id: false }
+      ),
+    ],
     default: [],
   },
   createdAt: {
