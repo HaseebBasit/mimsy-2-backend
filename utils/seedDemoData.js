@@ -3,46 +3,90 @@ const InstructorSettings = require("../models/InstructorSettings");
 const User = require("../models/User");
 
 /**
- * Ensures only essential platform state exists on boot:
- * - Default InstructorSettings singleton
- * - Seeded Admin instructor account when ADMIN_PASSWORD is configured
- * Never seeds fake patterns, courses, orders, bookings, or Q&As.
+ * Keeps the default InstructorSettings and MongoDB admin account in sync
+ * with ADMIN_EMAIL, ADMIN_PASSWORD, and ADMIN_ACCESS_KEY environment variables
+ * on startup without hardcoding any credentials or altering non-admin data.
  */
-async function seedDemoData() {
-  const settingsCount = await InstructorSettings.countDocuments();
-  if (settingsCount === 0) {
-    await InstructorSettings.create({ key: "default" });
+async function syncAdminFromEnv() {
+  const envAccessKey = String(process.env.ADMIN_ACCESS_KEY || "").trim();
+  const envEmail = String(process.env.ADMIN_EMAIL || "")
+    .trim()
+    .toLowerCase();
+  const envPassword = String(process.env.ADMIN_PASSWORD || "").trim();
+
+  let settings = await InstructorSettings.findOne({ key: "default" });
+  if (!settings) {
+    settings = await InstructorSettings.create({
+      key: "default",
+      ...(envAccessKey ? { adminAccessKey: envAccessKey } : {}),
+    });
     console.log("Initialized default Mimsy live classroom settings.");
+  } else if (envAccessKey && settings.adminAccessKey !== envAccessKey) {
+    settings.adminAccessKey = envAccessKey;
+    await settings.save();
+    console.log("Synced studio adminAccessKey setting from environment.");
   }
 
-  const adminEmail = (
-    process.env.ADMIN_EMAIL || "admin@mimsy.crafts.com"
-  )
-    .toLowerCase()
-    .trim();
+  if (!envEmail || !envPassword) {
+    console.warn(
+      "Skipping MongoDB admin user sync: ADMIN_EMAIL or ADMIN_PASSWORD is not configured."
+    );
+    return;
+  }
 
-  const existingAdmin = await User.findOne({ email: adminEmail });
-  if (!existingAdmin) {
-    const adminPassword = String(process.env.ADMIN_PASSWORD || "").trim();
-    if (!adminPassword) {
-      console.warn(
-        `Skipping default admin creation for ${adminEmail}: ADMIN_PASSWORD is not configured.`
-      );
-      return;
+  const passwordHash = await bcrypt.hash(envPassword, 10);
+
+  let adminUser = await User.findOne({ email: envEmail });
+  if (!adminUser) {
+    adminUser = await User.findOne({ role: "admin" });
+  }
+
+  if (adminUser) {
+    adminUser.name = adminUser.name || "Mimsy";
+    adminUser.email = envEmail;
+    adminUser.passwordHash = passwordHash;
+    adminUser.role = "admin";
+    adminUser.isEmailVerified = true;
+    adminUser.twoFactorEnabled = true;
+    if (User.schema.path("isVerified")) {
+      adminUser.isVerified = true;
     }
-    const passwordHash = await bcrypt.hash(adminPassword, 10);
-    await User.create({
+    if (User.schema.path("adminAccessKey") && envAccessKey) {
+      adminUser.adminAccessKey = envAccessKey;
+    }
+    await adminUser.save();
+    console.log(`Synced admin account in MongoDB (${envEmail}).`);
+  } else {
+    const newAdminPayload = {
       name: "Mimsy",
-      email: adminEmail,
+      email: envEmail,
       passwordHash,
       role: "admin",
       skillLevel: "Advanced",
       timezone: "Asia/Shanghai",
+      isEmailVerified: true,
       twoFactorEnabled: true,
       activeDays: 1,
-    });
-    console.log(`Seeded default Mimsy admin account (${adminEmail}).`);
+    };
+    if (User.schema.path("isVerified")) {
+      newAdminPayload.isVerified = true;
+    }
+    if (User.schema.path("adminAccessKey") && envAccessKey) {
+      newAdminPayload.adminAccessKey = envAccessKey;
+    }
+    await User.create(newAdminPayload);
+    console.log(`Created admin account in MongoDB (${envEmail}).`);
   }
+}
+
+/**
+ * Ensures only essential platform state exists on boot:
+ * - Default InstructorSettings singleton
+ * - Synced Admin instructor account when env vars are configured
+ * Never seeds fake patterns, courses, orders, bookings, or Q&As.
+ */
+async function seedDemoData() {
+  await syncAdminFromEnv();
 }
 
 /**
@@ -56,4 +100,5 @@ async function seedStarterUserLibrary() {
 module.exports = {
   seedDemoData,
   seedStarterUserLibrary,
+  syncAdminFromEnv,
 };

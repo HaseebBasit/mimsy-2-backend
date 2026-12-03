@@ -7,7 +7,7 @@ const cors = require("cors");
 const helmet = require("helmet");
 const rateLimit = require("express-rate-limit");
 const connectDB = require("./config/db");
-const { seedDemoData } = require("./utils/seedDemoData");
+const { syncAdminFromEnv } = require("./utils/seedDemoData");
 const { validateRequiredSecurityEnv } = require("./config/secrets");
 const { protect } = require("./middleware/authMiddleware");
 const Order = require("./models/Order");
@@ -208,7 +208,7 @@ const PORT = process.env.PORT || 5000;
 async function startServer() {
   try {
     await connectDB();
-    await seedDemoData();
+    await syncAdminFromEnv();
     const server = app.listen(PORT, () => {
       console.log(`Mimsy backend listening on http://localhost:${PORT}`);
     });

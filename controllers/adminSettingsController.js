@@ -64,7 +64,7 @@ async function getAdminSettings(req, res) {
           "Please transfer the exact PKR amount and upload a clear screenshot showing the Transaction ID (TID) and timestamp.",
         lmsTutorialVideo: buildLmsTutorialPayload(settings),
         adminAccessKey:
-          settings.adminAccessKey || getEnvAdminAccessKey(),
+          getEnvAdminAccessKey() || settings.adminAccessKey || "",
       },
       adminProfile: {
         id: String(req.user._id),

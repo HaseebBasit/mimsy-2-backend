@@ -1,7 +1,6 @@
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const User = require("../models/User");
-const InstructorSettings = require("../models/InstructorSettings");
 const { getJwtSecret, getEnvAdminAccessKey } = require("../config/secrets");
 
 function signAdminToken(userId) {
@@ -10,27 +9,35 @@ function signAdminToken(userId) {
   });
 }
 
-async function getConfiguredAccessKey() {
-  const settings = await InstructorSettings.findOne({ key: "default" }).select(
-    "adminAccessKey"
-  );
-  if (settings?.adminAccessKey) {
-    return String(settings.adminAccessKey).trim();
-  }
-  return getEnvAdminAccessKey();
-}
-
 async function loginAdmin(req, res) {
   try {
-    const { email, password, accessKey } = req.body;
-    if (!email || !password || !accessKey) {
+    const email = req.body?.email;
+    const password = req.body?.password;
+    const submittedKey = String(
+      req.body?.accessKey ??
+        req.body?.secretKey ??
+        req.body?.otp ??
+        req.body?.twoFactorCode ??
+        ""
+    ).trim();
+
+    if (!email || !password || !submittedKey) {
       return res.status(400).json({
         message: "Admin email, password, and 6-digit access key are required.",
       });
     }
 
-    const expectedKey = await getConfiguredAccessKey();
-    if (!expectedKey || String(accessKey).trim() !== expectedKey) {
+    const expectedKey = getEnvAdminAccessKey();
+    if (!expectedKey) {
+      console.error(
+        "CONFIGURATION ERROR: ADMIN_ACCESS_KEY environment variable is not set on the server."
+      );
+      return res.status(500).json({
+        message: "Server configuration error: administrator access key is not configured.",
+      });
+    }
+
+    if (submittedKey !== expectedKey) {
       return res.status(401).json({
         message: "Invalid 6-digit Secret Admin Access Key.",
       });
@@ -72,15 +79,24 @@ async function loginAdmin(req, res) {
 
 async function setupAdmin(req, res) {
   try {
-    const { name, email, password, masterSecretKey } = req.body;
+    const { name, email, password, masterSecretKey } = req.body || {};
     if (!email || !password || !masterSecretKey) {
       return res.status(400).json({
         message: "email, password, and masterSecretKey are required.",
       });
     }
 
-    const expectedKey = await getConfiguredAccessKey();
-    if (!expectedKey || String(masterSecretKey).trim() !== expectedKey) {
+    const expectedKey = getEnvAdminAccessKey();
+    if (!expectedKey) {
+      console.error(
+        "CONFIGURATION ERROR: ADMIN_ACCESS_KEY environment variable is not set on the server."
+      );
+      return res.status(500).json({
+        message: "Server configuration error: administrator access key is not configured.",
+      });
+    }
+
+    if (String(masterSecretKey).trim() !== expectedKey) {
       return res.status(403).json({
         message: "Forbidden: Invalid master secret key.",
       });
@@ -94,6 +110,7 @@ async function setupAdmin(req, res) {
       adminUser.name = name ? String(name).trim() : adminUser.name || "Mimsy";
       adminUser.passwordHash = passwordHash;
       adminUser.role = "admin";
+      adminUser.isEmailVerified = true;
       adminUser.twoFactorEnabled = true;
       await adminUser.save();
     } else {
@@ -104,6 +121,7 @@ async function setupAdmin(req, res) {
         role: "admin",
         skillLevel: "Advanced",
         timezone: "Asia/Shanghai",
+        isEmailVerified: true,
         twoFactorEnabled: true,
       });
     }
