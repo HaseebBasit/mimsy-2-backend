@@ -211,7 +211,6 @@ async function getOverview(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Failed to load dashboard overview.",
-      error: error.message,
     });
   }
 }
@@ -231,26 +230,20 @@ async function toggleProgress(req, res) {
     }
 
     const user = req.user;
-    const courseDoc = await Course.findOne({ slug: targetSlug });
-    const totalLectures = courseDoc
-      ? courseDoc.modules.reduce((sum, m) => sum + m.lectures.length, 0)
-      : 20;
-
     let entry = user.enrolledCourses.find((c) => c.slug === targetSlug);
     if (!entry) {
-      user.enrolledCourses.push({
-        courseId: courseDoc?._id,
-        title: courseDoc?.title || "Basic Crochet Masterclass",
-        slug: targetSlug,
-        level: courseDoc?.level || "Beginner to Intermediate",
-        totalLectures: totalLectures || 20,
-        completedLectureIds: [],
-        lastWatchedLectureId: lectureId,
-        lastWatchedLectureTitle: lectureTitle || lectureId,
-        percentComplete: 0,
+      return res.status(403).json({
+        message: "You must unlock this course before tracking lecture progress.",
       });
-      entry = user.enrolledCourses[user.enrolledCourses.length - 1];
     }
+
+    const courseDoc = await Course.findOne({ slug: targetSlug });
+    const totalLectures =
+      courseDoc?.totalLectures ||
+      entry.totalLectures ||
+      (courseDoc
+        ? courseDoc.modules.reduce((sum, m) => sum + m.lectures.length, 0)
+        : 20);
 
     const existsIndex = entry.completedLectureIds.indexOf(lectureId);
     if (existsIndex >= 0) {
@@ -282,7 +275,6 @@ async function toggleProgress(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Could not update lecture progress.",
-      error: error.message,
     });
   }
 }
@@ -333,7 +325,6 @@ async function getSettings(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Failed to load account settings and billing history.",
-      error: error.message,
     });
   }
 }
@@ -357,7 +348,15 @@ async function updateProfile(req, res) {
       user.timezone = timezone.trim();
     }
     if (typeof avatarUrl === "string") {
-      user.avatarUrl = avatarUrl;
+      const cleanAvatar = avatarUrl.trim();
+      const isValidAvatar =
+        cleanAvatar === "" ||
+        /^https?:\/\//i.test(cleanAvatar) ||
+        /^data:image\/(png|jpe?g|webp|gif);base64,/i.test(cleanAvatar);
+      if (!isValidAvatar) {
+        return res.status(400).json({ message: "Invalid avatar URL format." });
+      }
+      user.avatarUrl = cleanAvatar;
     }
     if (typeof twoFactorEnabled === "boolean") {
       user.twoFactorEnabled = twoFactorEnabled;
@@ -371,7 +370,6 @@ async function updateProfile(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Could not update profile.",
-      error: error.message,
     });
   }
 }
@@ -410,7 +408,6 @@ async function updatePassword(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Could not update password.",
-      error: error.message,
     });
   }
 }

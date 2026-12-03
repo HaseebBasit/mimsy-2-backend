@@ -5,7 +5,7 @@ const User = require("../models/User");
 /**
  * Ensures only essential platform state exists on boot:
  * - Default InstructorSettings singleton
- * - Seeded Admin instructor account (admin@mimsy.crafts.com)
+ * - Seeded Admin instructor account when ADMIN_PASSWORD is configured
  * Never seeds fake patterns, courses, orders, bookings, or Q&As.
  */
 async function seedDemoData() {
@@ -23,8 +23,14 @@ async function seedDemoData() {
 
   const existingAdmin = await User.findOne({ email: adminEmail });
   if (!existingAdmin) {
-    const adminPassword = process.env.ADMIN_PASSWORD || "MimsyAdmin@2026";
-    const passwordHash = await bcrypt.hash(String(adminPassword), 10);
+    const adminPassword = String(process.env.ADMIN_PASSWORD || "").trim();
+    if (!adminPassword) {
+      console.warn(
+        `Skipping default admin creation for ${adminEmail}: ADMIN_PASSWORD is not configured.`
+      );
+      return;
+    }
+    const passwordHash = await bcrypt.hash(adminPassword, 10);
     await User.create({
       name: "Mimsy",
       email: adminEmail,

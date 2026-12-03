@@ -1,6 +1,7 @@
 const Course = require("../models/Course");
 const Order = require("../models/Order");
 const StitchQuestion = require("../models/StitchQuestion");
+const User = require("../models/User");
 const {
   isStripePaymentMethod,
   normalizePaymentMethod,
@@ -73,7 +74,6 @@ async function getPublicCourses(_req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Failed to load public courses catalog.",
-      error: error.message,
     });
   }
 }
@@ -153,7 +153,6 @@ async function getStudentCatalog(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Failed to load student course catalog.",
-      error: error.message,
     });
   }
 }
@@ -218,7 +217,6 @@ async function submitPurchaseReceipt(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Could not submit payment receipt.",
-      error: error.message,
     });
   }
 }
@@ -230,6 +228,10 @@ async function submitPurchaseReceipt(req, res) {
  */
 async function verifyCourseOrder(req, res) {
   try {
+    if (!req.user || req.user.role !== "admin") {
+      return res.status(403).json({ message: "Admin access required." });
+    }
+
     const { orderId } = req.params;
     const { action = "approve", adminNote = "" } = req.body || {};
 
@@ -238,18 +240,16 @@ async function verifyCourseOrder(req, res) {
       return res.status(404).json({ message: "Order not found." });
     }
 
-    if (
-      String(order.userId) !== String(req.user._id) &&
-      req.user.role !== "admin"
-    ) {
-      return res.status(403).json({ message: "Not authorized for this order." });
-    }
-
     if (action === "reject") {
       order.status = "rejected";
       order.adminNote = adminNote;
       await order.save();
       return res.json({ enrollmentStatus: "locked", order });
+    }
+
+    const student = await User.findById(order.userId);
+    if (!student) {
+      return res.status(404).json({ message: "Student account not found." });
     }
 
     order.status = "approved";
@@ -261,7 +261,7 @@ async function verifyCourseOrder(req, res) {
       (await Course.findOne({ slug: order.itemId }));
 
     if (course) {
-      const alreadyEnrolled = (req.user.enrolledCourses || []).some(
+      const alreadyEnrolled = (student.enrolledCourses || []).some(
         (c) =>
           c.slug === course.slug ||
           (c.courseId && String(c.courseId) === String(course._id))
@@ -269,7 +269,7 @@ async function verifyCourseOrder(req, res) {
 
       if (!alreadyEnrolled) {
         const firstLecture = course.modules?.[0]?.lectures?.[0];
-        req.user.enrolledCourses.unshift({
+        student.enrolledCourses.unshift({
           courseId: course._id,
           title: course.title,
           slug: course.slug,
@@ -282,7 +282,7 @@ async function verifyCourseOrder(req, res) {
           lastWatchedLectureTitle: firstLecture?.title || "",
           percentComplete: 0,
         });
-        await req.user.save();
+        await student.save();
       }
     }
 
@@ -294,7 +294,6 @@ async function verifyCourseOrder(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Could not verify course order.",
-      error: error.message,
     });
   }
 }
@@ -357,7 +356,6 @@ async function toggleCourseLecture(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Could not toggle lecture progress.",
-      error: error.message,
     });
   }
 }
@@ -384,7 +382,6 @@ async function getCourseQuestions(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Could not load lecture questions.",
-      error: error.message,
     });
   }
 }
@@ -428,7 +425,6 @@ async function postCourseQuestion(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Could not submit stitch question.",
-      error: error.message,
     });
   }
 }

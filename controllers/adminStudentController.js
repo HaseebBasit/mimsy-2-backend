@@ -121,7 +121,6 @@ async function getAdminStudentProgress(_req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Failed to load student progress and stitch Q&A inbox.",
-      error: error.message,
     });
   }
 }
@@ -170,7 +169,6 @@ async function replyToStitchQuestion(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Could not save reply to stitch question.",
-      error: error.message,
     });
   }
 }

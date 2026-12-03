@@ -1,5 +1,6 @@
 const Pattern = require("../models/Pattern");
 const Order = require("../models/Order");
+const User = require("../models/User");
 const {
   isStripePaymentMethod,
   normalizePaymentMethod,
@@ -48,7 +49,6 @@ async function getPublicPatterns(_req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Failed to load patterns catalog.",
-      error: error.message,
     });
   }
 }
@@ -70,7 +70,6 @@ async function getPublicPatternBySlug(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Failed to load pattern details.",
-      error: error.message,
     });
   }
 }
@@ -168,7 +167,6 @@ async function getStudentLibrary(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Failed to load student patterns library.",
-      error: error.message,
     });
   }
 }
@@ -239,7 +237,6 @@ async function submitPatternPurchaseReceipt(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Could not submit pattern receipt.",
-      error: error.message,
     });
   }
 }
@@ -250,6 +247,10 @@ async function submitPatternPurchaseReceipt(req, res) {
  */
 async function verifyPatternOrder(req, res) {
   try {
+    if (!req.user || req.user.role !== "admin") {
+      return res.status(403).json({ message: "Admin access required." });
+    }
+
     const { orderId } = req.params;
     const { action = "approve" } = req.body || {};
 
@@ -258,17 +259,15 @@ async function verifyPatternOrder(req, res) {
       return res.status(404).json({ message: "Order not found." });
     }
 
-    if (
-      String(order.userId) !== String(req.user._id) &&
-      req.user.role !== "admin"
-    ) {
-      return res.status(403).json({ message: "Not authorized for this order." });
-    }
-
     if (action === "reject") {
       order.status = "rejected";
       await order.save();
       return res.json({ accessStatus: "locked", order });
+    }
+
+    const student = await User.findById(order.userId);
+    if (!student) {
+      return res.status(404).json({ message: "Student account not found." });
     }
 
     order.status = "approved";
@@ -282,7 +281,7 @@ async function verifyPatternOrder(req, res) {
           ? pattern.advancedTier || pattern.beginnerTier
           : pattern.beginnerTier || pattern.advancedTier;
 
-      const existingIdx = (req.user.unlockedPatterns || []).findIndex(
+      const existingIdx = (student.unlockedPatterns || []).findIndex(
         (u) => u.slug === pattern.slug
       );
 
@@ -302,12 +301,12 @@ async function verifyPatternOrder(req, res) {
       };
 
       if (existingIdx >= 0) {
-        req.user.unlockedPatterns[existingIdx] = newEntry;
+        student.unlockedPatterns[existingIdx] = newEntry;
       } else {
-        req.user.unlockedPatterns.unshift(newEntry);
+        student.unlockedPatterns.unshift(newEntry);
       }
 
-      await req.user.save();
+      await student.save();
     }
 
     return res.json({
@@ -318,7 +317,6 @@ async function verifyPatternOrder(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Could not verify pattern order.",
-      error: error.message,
     });
   }
 }
@@ -416,7 +414,6 @@ async function togglePatternRowProgress(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Could not update stitch row progress.",
-      error: error.message,
     });
   }
 }

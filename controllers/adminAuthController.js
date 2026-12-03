@@ -2,11 +2,12 @@ const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const User = require("../models/User");
 const InstructorSettings = require("../models/InstructorSettings");
+const { getJwtSecret, getEnvAdminAccessKey } = require("../config/secrets");
 
 function signAdminToken(userId) {
-  const secret =
-    process.env.JWT_SECRET || "mimsy_dev_jwt_secret_change_in_production";
-  return jwt.sign({ id: userId, role: "admin" }, secret, { expiresIn: "12h" });
+  return jwt.sign({ id: userId, role: "admin" }, getJwtSecret(), {
+    expiresIn: "12h",
+  });
 }
 
 async function getConfiguredAccessKey() {
@@ -16,7 +17,7 @@ async function getConfiguredAccessKey() {
   if (settings?.adminAccessKey) {
     return String(settings.adminAccessKey).trim();
   }
-  return String(process.env.ADMIN_ACCESS_KEY || "831740").trim();
+  return getEnvAdminAccessKey();
 }
 
 async function loginAdmin(req, res) {
@@ -29,7 +30,7 @@ async function loginAdmin(req, res) {
     }
 
     const expectedKey = await getConfiguredAccessKey();
-    if (String(accessKey).trim() !== expectedKey) {
+    if (!expectedKey || String(accessKey).trim() !== expectedKey) {
       return res.status(401).json({
         message: "Invalid 6-digit Secret Admin Access Key.",
       });
@@ -65,7 +66,6 @@ async function loginAdmin(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Could not complete administrator login.",
-      error: error.message,
     });
   }
 }
@@ -80,7 +80,7 @@ async function setupAdmin(req, res) {
     }
 
     const expectedKey = await getConfiguredAccessKey();
-    if (String(masterSecretKey).trim() !== expectedKey) {
+    if (!expectedKey || String(masterSecretKey).trim() !== expectedKey) {
       return res.status(403).json({
         message: "Forbidden: Invalid master secret key.",
       });
@@ -119,7 +119,6 @@ async function setupAdmin(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Could not configure instructor admin account.",
-      error: error.message,
     });
   }
 }

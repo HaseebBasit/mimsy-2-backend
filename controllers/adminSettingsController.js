@@ -1,6 +1,7 @@
 const bcrypt = require("bcryptjs");
 const InstructorSettings = require("../models/InstructorSettings");
 const { parseYoutubeVideo } = require("../utils/youtubeHelper");
+const { getEnvAdminAccessKey } = require("../config/secrets");
 
 async function getOrCreateSettings() {
   let settings = await InstructorSettings.findOne({ key: "default" });
@@ -63,7 +64,7 @@ async function getAdminSettings(req, res) {
           "Please transfer the exact PKR amount and upload a clear screenshot showing the Transaction ID (TID) and timestamp.",
         lmsTutorialVideo: buildLmsTutorialPayload(settings),
         adminAccessKey:
-          settings.adminAccessKey || process.env.ADMIN_ACCESS_KEY || "831740",
+          settings.adminAccessKey || getEnvAdminAccessKey(),
       },
       adminProfile: {
         id: String(req.user._id),
@@ -78,7 +79,6 @@ async function getAdminSettings(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Failed to load admin settings.",
-      error: error.message,
     });
   }
 }
@@ -97,7 +97,6 @@ async function getPublicReceivingAccounts(_req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Failed to load payment receiving accounts.",
-      error: error.message,
     });
   }
 }
@@ -187,7 +186,6 @@ async function updateGeneralAdminSettings(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Could not save studio settings.",
-      error: error.message,
     });
   }
 }
@@ -237,13 +235,12 @@ async function updateAdminSecurity(req, res) {
     return res.json({
       message: "Administrator security credentials updated.",
       adminAccessKey:
-        settings.adminAccessKey || process.env.ADMIN_ACCESS_KEY || "831740",
+        settings.adminAccessKey || getEnvAdminAccessKey(),
       twoFactorEnabled: true,
     });
   } catch (error) {
     return res.status(500).json({
       message: "Could not update administrator security.",
-      error: error.message,
     });
   }
 }

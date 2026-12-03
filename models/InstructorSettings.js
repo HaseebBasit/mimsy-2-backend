@@ -56,7 +56,7 @@ const instructorSettingsSchema = new mongoose.Schema(
     },
     adminAccessKey: {
       type: String,
-      default: "831740",
+      default: "",
     },
     receivingAccounts: {
       bankTransfer: {

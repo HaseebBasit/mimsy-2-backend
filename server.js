@@ -4,8 +4,14 @@ const fs = require("fs");
 const path = require("path");
 const express = require("express");
 const cors = require("cors");
+const helmet = require("helmet");
+const rateLimit = require("express-rate-limit");
 const connectDB = require("./config/db");
 const { seedDemoData } = require("./utils/seedDemoData");
+const { validateRequiredSecurityEnv } = require("./config/secrets");
+const { protect } = require("./middleware/authMiddleware");
+const Order = require("./models/Order");
+const Pattern = require("./models/Pattern");
 
 const authRoutes = require("./routes/authRoutes");
 const dashboardRoutes = require("./routes/dashboardRoutes");
@@ -23,16 +29,31 @@ const adminSettingsRoutes = require("./routes/adminSettingsRoutes");
 const paymentRoutes = require("./routes/paymentRoutes");
 const healthRoutes = require("./routes/healthRoutes");
 
+validateRequiredSecurityEnv();
+
 const app = express();
+app.disable("x-powered-by");
 app.set("trust proxy", 1);
+
+app.use(
+  helmet({
+    crossOriginResourcePolicy: { policy: "cross-origin" },
+  })
+);
 
 const configuredFrontendUrls = String(process.env.FRONTEND_URL || "")
   .split(",")
   .map((url) => url.trim().replace(/\/+$/, ""))
   .filter(Boolean);
 
+const devOrigins =
+  process.env.NODE_ENV === "production"
+    ? []
+    : ["http://localhost:3000", "http://127.0.0.1:3000"];
+
 const exactAllowedOrigins = new Set([
-  "http://localhost:3000",
+  "https://mimsy-sable.vercel.app",
+  ...devOrigins,
   ...configuredFrontendUrls,
 ]);
 
@@ -43,15 +64,11 @@ app.use(
         return callback(null, true);
       }
       const normalizedOrigin = origin.trim().replace(/\/+$/, "");
-      const isVercelPreview = /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(
-        normalizedOrigin
-      );
-
-      if (exactAllowedOrigins.has(normalizedOrigin) || isVercelPreview) {
+      if (exactAllowedOrigins.has(normalizedOrigin)) {
         return callback(null, true);
       }
 
-      return callback(new Error(`Origin ${origin} not allowed by CORS`));
+      return callback(new Error("Origin not allowed by CORS"));
     },
     credentials: true,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
@@ -63,24 +80,128 @@ app.use(express.json({ limit: "15mb" }));
 for (const subdir of ["receipts", "pdfs", "tmp"]) {
   fs.mkdirSync(path.join(__dirname, "uploads", subdir), { recursive: true });
 }
-app.use("/uploads", express.static(path.join(__dirname, "uploads")));
+
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 25,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    message: "Too many authentication attempts. Please try again later.",
+  },
+});
+
+const adminAuthLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    message: "Too many administrator login attempts. Please try again later.",
+  },
+});
+
+const uploadLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    message: "Too many upload requests. Please slow down and try again.",
+  },
+});
+
+// Authenticated access for local upload fallback files (never exposed publicly)
+app.get("/api/uploads/:subfolder/:filename", protect, async (req, res) => {
+  try {
+    const subfolder = String(req.params.subfolder || "");
+    if (subfolder !== "receipts" && subfolder !== "pdfs") {
+      return res.status(404).json({ message: "File not found." });
+    }
+
+    const safeFileName = path.basename(String(req.params.filename || ""));
+    if (!safeFileName || safeFileName !== req.params.filename) {
+      return res.status(400).json({ message: "Invalid filename." });
+    }
+
+    const baseDir = path.resolve(__dirname, "uploads", subfolder);
+    const fullPath = path.resolve(baseDir, safeFileName);
+    if (!fullPath.startsWith(`${baseDir}${path.sep}`)) {
+      return res.status(400).json({ message: "Invalid file path." });
+    }
+
+    if (!fs.existsSync(fullPath)) {
+      return res.status(404).json({ message: "File not found." });
+    }
+
+    if (req.user.role !== "admin") {
+      const requestedPath = `/api/uploads/${subfolder}/${safeFileName}`;
+      if (subfolder === "receipts") {
+        const ownsReceipt = await Order.exists({
+          userId: req.user._id,
+          receiptImageUrl: requestedPath,
+        });
+        if (!ownsReceipt) {
+          return res.status(403).json({ message: "Forbidden." });
+        }
+      } else if (subfolder === "pdfs") {
+        const hasUnlocked = (req.user.unlockedPatterns || []).some(
+          (p) => p.pdfUrl === requestedPath
+        );
+        const isFreePattern = await Pattern.exists({
+          isFree: true,
+          isPublished: { $ne: false },
+          "beginnerTier.pdfUrl": requestedPath,
+        });
+        if (!hasUnlocked && !isFreePattern) {
+          return res.status(403).json({ message: "Forbidden." });
+        }
+      }
+    }
+
+    return res.sendFile(fullPath);
+  } catch (error) {
+    console.error("Protected upload read error:", error);
+    return res.status(500).json({ message: "Could not read file." });
+  }
+});
 
 app.use("/api/health", healthRoutes);
 
-app.use("/api/auth", authRoutes);
+app.use("/api/auth", authLimiter, authRoutes);
 app.use("/api/dashboard", dashboardRoutes);
-app.use("/api/orders", orderRoutes);
+app.use("/api/orders", uploadLimiter, orderRoutes);
 app.use("/api/courses", courseRoutes);
 app.use("/api/patterns", patternRoutes);
 app.use("/api/live", liveRoutes);
 app.use("/api/resources", resourceRoutes);
+app.use(
+  "/api/admin/catalog/upload-pdf",
+  uploadLimiter
+);
+app.use(
+  "/api/admin/catalog/upload-video",
+  uploadLimiter
+);
 app.use("/api/admin/catalog", adminCatalogRoutes);
 app.use("/api/admin/live-slots", adminLiveRoutes);
 app.use("/api/admin/orders", adminOrderRoutes);
 app.use("/api/admin/student-progress", adminStudentRoutes);
 app.use("/api/admin/settings", adminSettingsRoutes);
 app.use("/api/payments", paymentRoutes);
+app.use("/api/admin/auth", adminAuthLimiter);
 app.use("/api/admin", adminRoutes);
+
+app.use((err, _req, res, _next) => {
+  console.error("Express error:", err);
+  if (err?.message === "Origin not allowed by CORS") {
+    return res.status(403).json({ message: "Origin not allowed." });
+  }
+  if (err?.name === "MulterError" || err?.message?.includes("Unsupported file type")) {
+    return res.status(400).json({ message: err.message || "Invalid file upload." });
+  }
+  return res.status(500).json({ message: "Internal server error." });
+});
 
 const PORT = process.env.PORT || 5000;
 

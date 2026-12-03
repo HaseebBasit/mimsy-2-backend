@@ -52,12 +52,15 @@ function getTransporter() {
 async function sendVerificationOtpEmail({ toEmail, studentName, otpCode }) {
   const transportConfig = getTransporter();
   if (!transportConfig) {
-    console.log(
-      `[MIMSY OTP DEV FALLBACK] SMTP_USER/SMTP_PASS not configured — Email: ${toEmail} | Name: ${
-        studentName || "Maker"
-      } | 6-Digit OTP: ${otpCode}`
-    );
-    return { deliveredVia: "console", devFallback: true };
+    if (process.env.NODE_ENV === "development") {
+      console.log(
+        `[MIMSY OTP DEV FALLBACK] SMTP_USER/SMTP_PASS not configured — Email: ${toEmail} | Name: ${
+          studentName || "Maker"
+        } | 6-Digit OTP: ${otpCode}`
+      );
+      return { deliveredVia: "console", devFallback: true };
+    }
+    throw new Error("Email verification service is not configured.");
   }
 
   const { user, transporter } = transportConfig;

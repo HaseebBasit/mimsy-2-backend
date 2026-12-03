@@ -158,7 +158,6 @@ async function getPublicResources(_req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Failed to load public resources.",
-      error: error.message,
     });
   }
 }
@@ -193,7 +192,6 @@ async function getStudentLibrary(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Failed to load student resource library.",
-      error: error.message,
     });
   }
 }
@@ -239,7 +237,6 @@ async function toggleResourceBookmark(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Could not toggle resource bookmark.",
-      error: error.message,
     });
   }
 }
@@ -273,7 +270,6 @@ async function saveStitchNote(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Could not save stitch note.",
-      error: error.message,
     });
   }
 }

@@ -118,7 +118,6 @@ async function getAdminLiveSlots(_req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Failed to load live class slots & settings.",
-      error: error.message,
     });
   }
 }
@@ -188,7 +187,6 @@ async function updateAdminLiveSettings(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Could not save instructor live settings.",
-      error: error.message,
     });
   }
 }
@@ -236,7 +234,6 @@ async function addCustomLiveSlot(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Could not add custom timeslot.",
-      error: error.message,
     });
   }
 }
@@ -275,7 +272,6 @@ async function updateBookingMeetingLink(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Could not update live booking link.",
-      error: error.message,
     });
   }
 }

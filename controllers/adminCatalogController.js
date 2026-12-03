@@ -135,7 +135,6 @@ async function uploadPdfFile(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Could not upload PDF file to Cloudinary.",
-      error: error.message,
     });
   }
 }
@@ -166,7 +165,6 @@ async function uploadVideoFile(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Could not upload video to YouTube as unlisted.",
-      error: error.message,
     });
   } finally {
     if (tempPath && fs.existsSync(tempPath)) {
@@ -208,7 +206,6 @@ async function getAdminCatalog(_req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Failed to load admin catalog.",
-      error: error.message,
     });
   }
 }
@@ -329,7 +326,6 @@ async function createCatalogItem(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Could not create catalog item.",
-      error: error.message,
     });
   }
 }
@@ -494,7 +490,6 @@ async function updateCatalogItem(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Could not update catalog item.",
-      error: error.message,
     });
   }
 }
@@ -527,7 +522,6 @@ async function togglePublishCatalogItem(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Could not toggle publish state.",
-      error: error.message,
     });
   }
 }
@@ -549,7 +543,6 @@ async function deleteCatalogItem(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Could not delete catalog item.",
-      error: error.message,
     });
   }
 }

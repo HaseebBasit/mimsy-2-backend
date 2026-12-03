@@ -136,7 +136,6 @@ async function getAvailability(_req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Failed to load live mentorship availability.",
-      error: error.message,
     });
   }
 }
@@ -166,7 +165,6 @@ async function getMySessions(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Failed to load your live mentorship sessions.",
-      error: error.message,
     });
   }
 }
@@ -247,25 +245,21 @@ async function bookLiveReceipt(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Could not submit your live mentorship booking receipt.",
-      error: error.message,
     });
   }
 }
 
 async function verifyLiveBooking(req, res) {
   try {
+    if (!req.user || req.user.role !== "admin") {
+      return res.status(403).json({ message: "Admin access required." });
+    }
+
     const { action, customMeetingLink, customPasscode } = req.body;
     const booking = await LiveBooking.findById(req.params.id);
 
     if (!booking) {
       return res.status(404).json({ message: "Live booking not found." });
-    }
-
-    if (
-      String(booking.userId) !== String(req.user._id) &&
-      req.user.role !== "admin"
-    ) {
-      return res.status(403).json({ message: "Not authorized for this booking." });
     }
 
     if (action === "reject") {
@@ -309,7 +303,6 @@ async function verifyLiveBooking(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Could not verify live booking.",
-      error: error.message,
     });
   }
 }
@@ -344,11 +337,11 @@ async function updateLiveChecklist(req, res) {
       );
     }
 
-    if (typeof instructorNotes === "string") {
+    if (req.user.role === "admin" && typeof instructorNotes === "string") {
       booking.instructorNotes = instructorNotes;
     }
 
-    if (markCompleted === true) {
+    if (req.user.role === "admin" && markCompleted === true) {
       booking.status = "completed";
     }
 
@@ -360,7 +353,6 @@ async function updateLiveChecklist(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Could not update session notes or checklist.",
-      error: error.message,
     });
   }
 }

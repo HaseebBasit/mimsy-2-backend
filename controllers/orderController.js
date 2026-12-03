@@ -2,13 +2,94 @@ const Order = require("../models/Order");
 const Pattern = require("../models/Pattern");
 const Course = require("../models/Course");
 const LiveBooking = require("../models/LiveBooking");
+const InstructorSettings = require("../models/InstructorSettings");
+const User = require("../models/User");
 const { uploadReceiptToCloudinary } = require("../config/cloudinary");
 const {
   isStripePaymentMethod,
   normalizePaymentMethod,
 } = require("../utils/paymentMethod");
 
+const ALLOWED_ITEM_TYPES = new Set(["pattern", "course", "live_session"]);
+
+async function resolveAuthoritativeOrderPricing({ itemType, itemId, tier }) {
+  const settings = await InstructorSettings.findOne({ key: "default" });
+  const usdToPkrRate = Number(settings?.usdToPkrRate) || 278;
+
+  if (itemType === "course") {
+    const course = await Course.findOne({ slug: itemId });
+    if (!course) {
+      return { errorStatus: 404, errorMessage: "Course not found." };
+    }
+    const amountUSD = Math.max(0, Number(course.priceUSD) || 0);
+    const amountPKR =
+      Number(course.pricePKR) > 0
+        ? Number(course.pricePKR)
+        : Math.round(amountUSD * usdToPkrRate);
+    return {
+      courseDocId: course._id,
+      resolvedTitle: course.title,
+      resolvedTier: course.level || "standard",
+      amountUSD,
+      amountPKR,
+    };
+  }
+
+  if (itemType === "pattern") {
+    const pattern = await Pattern.findOne({ slug: itemId });
+    if (!pattern) {
+      return { errorStatus: 404, errorMessage: "Pattern not found." };
+    }
+    const isAdvanced = String(tier || "").toLowerCase().includes("advanced");
+    const chosenKey = pattern.isFree
+      ? "free"
+      : isAdvanced
+        ? "advanced"
+        : "beginner";
+    const chosenTier =
+      chosenKey === "advanced"
+        ? pattern.advancedTier || pattern.beginnerTier
+        : pattern.beginnerTier || pattern.advancedTier;
+    const amountUSD = pattern.isFree
+      ? 0
+      : Math.max(0, Number(chosenTier?.priceUSD) || 0);
+    const amountPKR = pattern.isFree
+      ? 0
+      : Number(chosenTier?.pricePKR) > 0
+        ? Number(chosenTier.pricePKR)
+        : Math.round(amountUSD * usdToPkrRate);
+
+    return {
+      resolvedTitle: pattern.title,
+      resolvedTier: chosenKey,
+      amountUSD,
+      amountPKR,
+    };
+  }
+
+  if (itemType === "live_session") {
+    const amountUSD = Math.max(
+      0,
+      Number(settings?.hourlyFeeUSD ?? settings?.sessionPriceUSD) || 45
+    );
+    const amountPKR =
+      Number(settings?.hourlyFeePKR ?? settings?.sessionPricePKR) > 0
+        ? Number(settings.hourlyFeePKR ?? settings.sessionPricePKR)
+        : Math.round(amountUSD * usdToPkrRate);
+
+    return {
+      resolvedTitle: "Live 1-on-1 Mentorship & Stitch Review",
+      resolvedTier: tier || "Google Meet",
+      amountUSD,
+      amountPKR,
+    };
+  }
+
+  return { errorStatus: 400, errorMessage: "Unsupported itemType." };
+}
+
 async function unlockOrderForUser(user, order, extraSlotData = {}) {
+  if (!user) return;
   if (order.itemType === "pattern") {
     const patternDoc = await Pattern.findOne({ slug: order.itemId });
     const already = user.unlockedPatterns.some((p) => p.slug === order.itemId);
@@ -53,12 +134,16 @@ async function unlockOrderForUser(user, order, extraSlotData = {}) {
       await user.save();
     }
   } else if (order.itemType === "live_session") {
+    const settings =
+      (await InstructorSettings.findOne({ key: "default" })) ||
+      (await InstructorSettings.create({ key: "default" }));
     const slotParts = String(
       extraSlotData.slot || "Thursday, Dec 17, 2026 • 2:30 PM (GMT+8)"
     ).split("•");
     const dateLabel = slotParts[0]?.trim() || "Thursday, Dec 17, 2026";
     const timeStr = slotParts[1]?.trim() || "02:30 PM GMT+8";
     const platform = extraSlotData.platform === "Zoom" ? "Zoom" : "Google Meet";
+    const isZoom = platform === "Zoom";
 
     await LiveBooking.create({
       userId: user._id,
@@ -76,14 +161,12 @@ async function unlockOrderForUser(user, order, extraSlotData = {}) {
         ? timeStr
         : "Converted to Local Time",
       platform,
-      meetingLink:
-        platform === "Zoom"
-          ? "https://zoom.us/j/8945123490"
-          : "https://meet.google.com/mimsy-crochet-live",
-      meetingId:
-        platform === "Zoom" ? "8945123490" : "mimsy-crochet-live",
-      meetingPasscode: "813740",
-      passcode: "813740",
+      meetingLink: isZoom
+        ? settings.defaultZoomUrl
+        : settings.defaultGoogleMeetUrl,
+      meetingId: isZoom ? "8945123490" : "mimsy-crochet-live",
+      meetingPasscode: settings.defaultZoomPasscode || "",
+      passcode: settings.defaultZoomPasscode || "",
       status: "confirmed",
     });
   }
@@ -94,10 +177,7 @@ async function checkout(req, res) {
     const {
       itemType,
       itemId,
-      itemTitle,
       tier,
-      amountUSD,
-      amountPKR,
       paymentMethod,
       receiptImageUrl,
       transactionId,
@@ -108,6 +188,10 @@ async function checkout(req, res) {
       return res.status(400).json({
         message: "itemType, itemId, and paymentMethod are required.",
       });
+    }
+
+    if (!ALLOWED_ITEM_TYPES.has(String(itemType))) {
+      return res.status(400).json({ message: "Invalid itemType." });
     }
 
     if (isStripePaymentMethod(paymentMethod)) {
@@ -126,16 +210,28 @@ async function checkout(req, res) {
       });
     }
 
+    const pricing = await resolveAuthoritativeOrderPricing({
+      itemType: String(itemType),
+      itemId: String(itemId).trim(),
+      tier,
+    });
+    if (pricing.errorStatus) {
+      return res
+        .status(pricing.errorStatus)
+        .json({ message: pricing.errorMessage });
+    }
+
     const normalizedMethod = normalizePaymentMethod(paymentMethod);
 
     const order = await Order.create({
       userId: req.user._id,
-      itemType,
-      itemId,
-      itemTitle: itemTitle || itemId,
-      tier: tier || "standard",
-      amountUSD: Number(amountUSD) || 0,
-      amountPKR: Number(amountPKR) || 0,
+      courseId: pricing.courseDocId,
+      itemType: String(itemType),
+      itemId: String(itemId).trim(),
+      itemTitle: pricing.resolvedTitle,
+      tier: pricing.resolvedTier,
+      amountUSD: pricing.amountUSD,
+      amountPKR: pricing.amountPKR,
       paymentMethod: normalizedMethod,
       receiptImageUrl: cleanReceipt,
       transactionId: cleanTrx,
@@ -149,35 +245,35 @@ async function checkout(req, res) {
       order,
     });
   } catch (error) {
-    return res
-      .status(500)
-      .json({ message: "Checkout failed.", error: error.message });
+    console.error("Checkout failed:", error);
+    return res.status(500).json({ message: "Checkout failed." });
   }
 }
 
 async function approveOrder(req, res) {
   try {
+    if (!req.user || req.user.role !== "admin") {
+      return res.status(403).json({ message: "Admin access required." });
+    }
+
     const order = await Order.findById(req.params.orderId);
     if (!order) {
       return res.status(404).json({ message: "Order not found." });
     }
 
-    if (
-      String(order.userId) !== String(req.user._id) &&
-      req.user.role !== "admin"
-    ) {
-      return res.status(403).json({ message: "Not authorized for this order." });
+    const student = await User.findById(order.userId);
+    if (!student) {
+      return res.status(404).json({ message: "Student account not found." });
     }
 
     order.status = "approved";
     await order.save();
-    await unlockOrderForUser(req.user, order);
+    await unlockOrderForUser(student, order);
 
     return res.json({ message: "Order approved and unlocked.", order });
   } catch (error) {
-    return res
-      .status(500)
-      .json({ message: "Could not approve order.", error: error.message });
+    console.error("Could not approve order:", error);
+    return res.status(500).json({ message: "Could not approve order." });
   }
 }
 
@@ -186,10 +282,7 @@ async function uploadReceiptOrder(req, res) {
     const {
       itemType,
       itemId,
-      itemTitle,
       tier,
-      amountUSD,
-      amountPKR,
       paymentMethod,
       transactionId,
       topic,
@@ -204,6 +297,36 @@ async function uploadReceiptOrder(req, res) {
       return res.status(400).json({
         message: "itemType, paymentMethod, and transactionId are required.",
       });
+    }
+
+    if (!ALLOWED_ITEM_TYPES.has(String(itemType))) {
+      return res.status(400).json({ message: "Invalid itemType." });
+    }
+
+    if (isStripePaymentMethod(paymentMethod)) {
+      return res.status(400).json({
+        message:
+          "Stripe / Card payments are disabled. Please pay via Local Bank, JazzCash, or EasyPaisa.",
+      });
+    }
+
+    const resolvedItemId = String(
+      itemId || (itemType === "live_session" ? "live-1on1" : "")
+    ).trim();
+
+    if (!resolvedItemId) {
+      return res.status(400).json({ message: "itemId is required." });
+    }
+
+    const pricing = await resolveAuthoritativeOrderPricing({
+      itemType: String(itemType),
+      itemId: resolvedItemId,
+      tier,
+    });
+    if (pricing.errorStatus) {
+      return res
+        .status(pricing.errorStatus)
+        .json({ message: pricing.errorMessage });
     }
 
     let receiptUrl = req.body.receiptImageUrl || "";
@@ -224,48 +347,21 @@ async function uploadReceiptOrder(req, res) {
       });
     }
 
-    if (isStripePaymentMethod(paymentMethod)) {
-      return res.status(400).json({
-        message:
-          "Stripe / Card payments are disabled. Please pay via Local Bank, JazzCash, or EasyPaisa.",
-      });
-    }
-
     const normalizedMethod = normalizePaymentMethod(paymentMethod);
-
-    let courseDocId;
-    let resolvedTitle = itemTitle || itemId;
-    let resolvedUSD = Number(amountUSD) || 0;
-    let resolvedPKR = Number(amountPKR) || 0;
-
-    if (itemType === "course" && itemId) {
-      const course = await Course.findOne({ slug: itemId });
-      if (course) {
-        courseDocId = course._id;
-        resolvedTitle = resolvedTitle || course.title;
-        if (!resolvedUSD) resolvedUSD = course.priceUSD;
-        if (!resolvedPKR) resolvedPKR = course.pricePKR;
-      }
-    } else if (itemType === "pattern" && itemId) {
-      const pattern = await Pattern.findOne({ slug: itemId });
-      if (pattern) {
-        resolvedTitle = resolvedTitle || pattern.title;
-        const chosenTier =
-          tier === "advanced" ? pattern.advancedTier : pattern.beginnerTier;
-        if (!resolvedUSD) resolvedUSD = chosenTier?.priceUSD || 0;
-        if (!resolvedPKR) resolvedPKR = chosenTier?.pricePKR || 0;
-      }
-    }
+    const resolvedTier =
+      itemType === "live_session"
+        ? platform || "Google Meet"
+        : pricing.resolvedTier;
 
     const order = await Order.create({
       userId: req.user._id,
-      courseId: courseDocId,
-      itemType,
-      itemId: itemId || (itemType === "live_session" ? "live-1on1" : ""),
-      itemTitle: resolvedTitle || "Mimsy Crochet Purchase",
-      tier: tier || (itemType === "live_session" ? platform || "Google Meet" : "standard"),
-      amountUSD: resolvedUSD,
-      amountPKR: resolvedPKR,
+      courseId: pricing.courseDocId,
+      itemType: String(itemType),
+      itemId: resolvedItemId,
+      itemTitle: pricing.resolvedTitle || "Mimsy Crochet Purchase",
+      tier: resolvedTier,
+      amountUSD: pricing.amountUSD,
+      amountPKR: pricing.amountPKR,
       paymentMethod: normalizedMethod,
       transactionId: String(transactionId).trim(),
       transactionRef: String(transactionId).trim(),
@@ -280,14 +376,22 @@ async function uploadReceiptOrder(req, res) {
       liveBooking = await LiveBooking.create({
         userId: req.user._id,
         studentName: req.user.name || "Student",
-        topic: String(topic || resolvedTitle || "1-on-1 Crochet Mentorship").trim(),
+        topic: String(
+          topic || pricing.resolvedTitle || "1-on-1 Crochet Mentorship"
+        ).trim(),
         mentorName: "Mimsy",
         patternSlug: patternSlug ? String(patternSlug).trim() : "",
         dateStr: String(dateStr || "Upcoming Slot").trim(),
         dateLabel: String(dateStr || "Upcoming Slot").trim(),
-        timeSlotGMT8: String(timeSlotGMT8 || "02:00 PM – 02:45 PM (GMT+8)").trim(),
-        timeSlotStudentLocal: String(timeSlotStudentLocal || "11:00 AM – 11:45 AM (PKT)").trim(),
-        timeSlotLocal: String(timeSlotStudentLocal || "11:00 AM – 11:45 AM (PKT)").trim(),
+        timeSlotGMT8: String(
+          timeSlotGMT8 || "02:00 PM – 02:45 PM (GMT+8)"
+        ).trim(),
+        timeSlotStudentLocal: String(
+          timeSlotStudentLocal || "11:00 AM – 11:45 AM (PKT)"
+        ).trim(),
+        timeSlotLocal: String(
+          timeSlotStudentLocal || "11:00 AM – 11:45 AM (PKT)"
+        ).trim(),
         platform: normalizedPlatform,
         paymentMethod: normalizedMethod,
         transactionId: String(transactionId).trim(),
@@ -302,7 +406,7 @@ async function uploadReceiptOrder(req, res) {
     }
 
     return res.status(201).json({
-      message: "Receipt uploaded to Cloudinary & submitted for review.",
+      message: "Receipt uploaded & submitted for verification.",
       orderId: String(order._id),
       receiptUrl,
       receiptPublicId,
@@ -337,10 +441,8 @@ async function uploadReceiptOrder(req, res) {
         : null,
     });
   } catch (error) {
-    return res.status(500).json({
-      message: "Could not upload receipt.",
-      error: error.message,
-    });
+    console.error("Could not upload receipt:", error);
+    return res.status(500).json({ message: "Could not upload receipt." });
   }
 }
 

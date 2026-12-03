@@ -285,7 +285,6 @@ async function getAdminOverview(_req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Failed to aggregate admin studio overview.",
-      error: error.message,
     });
   }
 }
@@ -362,7 +361,6 @@ async function quickVerifyOrder(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Could not verify receipt.",
-      error: error.message,
     });
   }
 }

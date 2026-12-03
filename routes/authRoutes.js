@@ -2,7 +2,6 @@ const express = require("express");
 const {
   sendSignupOtp,
   verifySignupOtp,
-  register,
   login,
   getMe,
 } = require("../controllers/authController");
@@ -12,7 +11,12 @@ const router = express.Router();
 
 router.post("/signup/send-otp", sendSignupOtp);
 router.post("/signup/verify-otp", verifySignupOtp);
-router.post("/register", register);
+router.post("/register", (_req, res) =>
+  res.status(410).json({
+    message:
+      "Direct registration is disabled. Please verify your email via OTP signup.",
+  })
+);
 router.post("/login", login);
 router.get("/me", protect, getMe);
 

@@ -135,7 +135,6 @@ async function getAdminOrders(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Failed to load admin order ledger.",
-      error: error.message,
     });
   }
 }
@@ -216,7 +215,6 @@ async function verifyAdminOrder(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Could not verify payment receipt.",
-      error: error.message,
     });
   }
 }
@@ -277,7 +275,6 @@ async function exportAdminOrdersCsv(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Could not export orders CSV.",
-      error: error.message,
     });
   }
 }

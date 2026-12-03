@@ -4,11 +4,10 @@ const jwt = require("jsonwebtoken");
 const User = require("../models/User");
 const EmailOtp = require("../models/EmailOtp");
 const { sendVerificationOtpEmail } = require("../utils/sendOtpEmail");
+const { getJwtSecret } = require("../config/secrets");
 
 function signToken(userId) {
-  const secret =
-    process.env.JWT_SECRET || "mimsy_dev_jwt_secret_change_in_production";
-  return jwt.sign({ id: userId }, secret, { expiresIn: "14d" });
+  return jwt.sign({ id: userId }, getJwtSecret(), { expiresIn: "14d" });
 }
 
 function formatUserResponse(user) {
@@ -99,7 +98,7 @@ async function sendSignupOtp(req, res) {
     });
   } catch (error) {
     return res.status(500).json({
-      message: error.message || "Could not send verification email.",
+      message: "Could not send verification email.",
     });
   }
 }
@@ -177,7 +176,6 @@ async function verifySignupOtp(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Could not verify email code.",
-      error: error.message,
     });
   }
 }
@@ -223,7 +221,7 @@ async function register(req, res) {
   } catch (error) {
     return res
       .status(500)
-      .json({ message: "Could not register account.", error: error.message });
+      .json({ message: "Could not register account." });
   }
 }
 
@@ -255,7 +253,7 @@ async function login(req, res) {
   } catch (error) {
     return res
       .status(500)
-      .json({ message: "Could not sign in.", error: error.message });
+      .json({ message: "Could not sign in." });
   }
 }
 
