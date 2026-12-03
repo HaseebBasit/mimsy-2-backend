@@ -49,32 +49,36 @@ const configuredFrontendUrls = String(process.env.FRONTEND_URL || "")
 const devOrigins =
   process.env.NODE_ENV === "production"
     ? []
-    : ["http://localhost:3000", "http://127.0.0.1:3000"];
+    : ["http://127.0.0.1:3000"];
 
 const exactAllowedOrigins = new Set([
   "https://mimsy-sable.vercel.app",
+  "http://localhost:3000",
   ...devOrigins,
   ...configuredFrontendUrls,
 ]);
 
-app.use(
-  cors({
-    origin(origin, callback) {
-      if (!origin) {
-        return callback(null, true);
-      }
-      const normalizedOrigin = origin.trim().replace(/\/+$/, "");
-      if (exactAllowedOrigins.has(normalizedOrigin)) {
-        return callback(null, true);
-      }
+const corsOptions = {
+  origin(origin, callback) {
+    if (!origin) {
+      return callback(null, true);
+    }
+    const normalizedOrigin = String(origin).trim().replace(/\/+$/, "");
+    if (exactAllowedOrigins.has(normalizedOrigin)) {
+      return callback(null, true);
+    }
 
-      return callback(new Error("Origin not allowed by CORS"));
-    },
-    credentials: true,
-    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization"],
-  })
-);
+    console.warn(`Blocked CORS origin: ${normalizedOrigin}`);
+    return callback(new Error("Origin not allowed by CORS"));
+  },
+  credentials: true,
+  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization"],
+  optionsSuccessStatus: 204,
+};
+
+app.use(cors(corsOptions));
+app.options("*", cors(corsOptions));
 app.use(express.json({ limit: "15mb" }));
 
 for (const subdir of ["receipts", "pdfs", "tmp"]) {
