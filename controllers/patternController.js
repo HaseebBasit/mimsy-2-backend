@@ -7,19 +7,26 @@ const {
 } = require("../utils/paymentMethod");
 const {
   buildPatternResponseFields,
+  buildSafePatternMediaForAccess,
   isPatternTierFree,
   unlockPatternForStudent,
   incrementApprovedOrderCatalogCounters,
 } = require("../utils/patternHelpers");
 
 function serializePublicPattern(pattern) {
-  const media = buildPatternResponseFields(pattern);
-  const bPriceUsd = media.beginnerTier.priceUSD;
-  const bPricePkr = media.beginnerTier.pricePKR;
+  const allowBeginner = isPatternTierFree(pattern, "beginner");
+  const allowAdvanced = isPatternTierFree(pattern, "advanced");
+  const safeMedia = buildSafePatternMediaForAccess(pattern, {
+    allowBeginner,
+    allowAdvanced,
+  });
+
+  const bPriceUsd = safeMedia.beginnerTier.priceUSD;
+  const bPricePkr = safeMedia.beginnerTier.pricePKR;
   const isEffectiveFree = Boolean(
     pattern.isFree ||
       (bPriceUsd === 0 &&
-        (!pattern.advancedTier || media.advancedTier.priceUSD === 0))
+        (!pattern.advancedTier || safeMedia.advancedTier.priceUSD === 0))
   );
 
   return {
@@ -34,8 +41,7 @@ function serializePublicPattern(pattern) {
     downloadsCount: Number(pattern.downloadsCount) || 0,
     priceUsd: bPriceUsd,
     pricePkr: bPricePkr,
-    ...media,
-    pdfUrl: isEffectiveFree ? media.beginnerPdfUrl || media.advancedPdfUrl : "",
+    ...safeMedia,
     createdAt: pattern.createdAt,
   };
 }
@@ -141,11 +147,10 @@ async function getStudentLibrary(req, res) {
       );
 
       const latestOrder = orders.find((o) => o.itemId === pattern.slug);
-      const media = buildPatternResponseFields(pattern);
+      const isBegFree = isPatternTierFree(pattern, "beginner");
+      const isAdvFree = isPatternTierFree(pattern, "advanced");
       const patternIsFree = Boolean(
-        pattern.isFree ||
-          (media.beginnerTier.priceUSD === 0 &&
-            (!pattern.advancedTier || media.advancedTier.priceUSD === 0))
+        pattern.isFree || (isBegFree && (!pattern.advancedTier || isAdvFree))
       );
 
       let accessStatus = "locked";
@@ -159,16 +164,36 @@ async function getStudentLibrary(req, res) {
 
       const activeTierKey =
         unlockedEntry?.tier ||
-        (patternIsFree
-          ? "free"
-          : pattern.advancedTier && !pattern.beginnerTier
-            ? "advanced"
-            : "beginner");
+        (latestOrder?.status === "approved" && latestOrder?.tier === "advanced"
+          ? "advanced"
+          : patternIsFree
+            ? "free"
+            : pattern.advancedTier && !pattern.beginnerTier
+              ? "advanced"
+              : "beginner");
+
+      const isAdminUser = user.role === "admin";
+      const hasUnlockedAccess = accessStatus === "unlocked" || accessStatus === "free";
+      const allowBeginner = Boolean(
+        isAdminUser ||
+          isBegFree ||
+          (hasUnlockedAccess && activeTierKey !== "advanced")
+      );
+      const allowAdvanced = Boolean(
+        isAdminUser ||
+          isAdvFree ||
+          (hasUnlockedAccess && activeTierKey === "advanced")
+      );
+
+      const safeMedia = buildSafePatternMediaForAccess(pattern, {
+        allowBeginner,
+        allowAdvanced,
+      });
 
       const defaultTotalRows =
         activeTierKey === "advanced"
-          ? media.advancedTier.totalRows || 22
-          : media.beginnerTier.totalRows || 16;
+          ? safeMedia.advancedTier.totalRows || 22
+          : safeMedia.beginnerTier.totalRows || 16;
 
       const totalRows = unlockedEntry?.totalRows || defaultTotalRows;
       const completedRows = unlockedEntry?.completedRows || [];
@@ -186,7 +211,7 @@ async function getStudentLibrary(req, res) {
         yarnWeight: pattern.yarnWeight,
         estimatedTime: pattern.estimatedTime,
         isFree: patternIsFree,
-        ...media,
+        ...safeMedia,
         accessStatus,
         unlockedTier: activeTierKey,
         progress: {

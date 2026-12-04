@@ -29,6 +29,7 @@ const adminOrderRoutes = require("./routes/adminOrderRoutes");
 const adminStudentRoutes = require("./routes/adminStudentRoutes");
 const adminSettingsRoutes = require("./routes/adminSettingsRoutes");
 const paymentRoutes = require("./routes/paymentRoutes");
+const contactRoutes = require("./routes/contactRoutes");
 const healthRoutes = require("./routes/healthRoutes");
 
 validateRequiredSecurityEnv();
@@ -162,10 +163,6 @@ app.get("/api/uploads/:subfolder/:filename", async (req, res, next) => {
       return res.status(400).json({ message: "Invalid file path." });
     }
 
-    if (!fs.existsSync(fullPath)) {
-      return res.status(404).json({ message: "File not found." });
-    }
-
     const requestedPath = `/api/uploads/${subfolder}/${safeFileName}`;
 
     if (subfolder === "pdfs") {
@@ -193,6 +190,9 @@ app.get("/api/uploads/:subfolder/:filename", async (req, res, next) => {
       ]);
 
       if (isFreePattern || isFreeCourse || isFreeResource) {
+        if (!fs.existsSync(fullPath)) {
+          return res.status(404).json({ message: "File not found." });
+        }
         return res.sendFile(fullPath);
       }
     }
@@ -217,6 +217,9 @@ app.get("/api/uploads/:subfolder/:filename", async (req, res, next) => {
               return res.status(403).json({ message: "Forbidden." });
             }
           }
+        }
+        if (!fs.existsSync(fullPath)) {
+          return res.status(404).json({ message: "File not found." });
         }
         return res.sendFile(fullPath);
       } catch (err) {
@@ -252,9 +255,24 @@ app.use("/api/admin/live-slots", adminLiveRoutes);
 app.use("/api/admin/orders", adminOrderRoutes);
 app.use("/api/admin/student-progress", adminStudentRoutes);
 app.use("/api/admin/settings", adminSettingsRoutes);
+const contactLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 12,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    message: "Too many inquiry submissions. Please wait a few minutes and try again.",
+  },
+});
+
 app.use("/api/payments", paymentRoutes);
+app.use("/api/contact", contactLimiter, contactRoutes);
 app.use("/api/admin/auth", adminAuthLimiter);
 app.use("/api/admin", adminRoutes);
+
+app.use("/api", (_req, res) => {
+  return res.status(404).json({ message: "Endpoint not found." });
+});
 
 app.use((err, _req, res, _next) => {
   console.error("Express error:", err);

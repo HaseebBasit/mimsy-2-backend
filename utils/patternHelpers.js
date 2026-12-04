@@ -424,12 +424,106 @@ async function incrementApprovedOrderCatalogCounters(
   }
 }
 
+/**
+ * Redacts private/paid PDFs, video URLs, and full row-by-row instructions unless
+ * the caller owns or has free access to that tier.
+ */
+function buildSafeTierPayload(tierObj, rows, isAllowed) {
+  const base = {
+    priceUSD: Number(tierObj.priceUSD) || 0,
+    pricePKR: Number(tierObj.pricePKR) || 0,
+    totalRows: rows.length || Number(tierObj.totalRows) || 16,
+    hasVideo: Boolean(tierObj.youtubeUrl || tierObj.youtubeId),
+    hasPdf: Boolean(tierObj.pdfUrl),
+    previewRows: rows.slice(0, 2).map((r) => ({
+      rowNumber: r.rowNumber,
+      title: r.title || `Row ${r.rowNumber}`,
+      stitchCount: r.stitchCount || "",
+    })),
+  };
+
+  if (isAllowed) {
+    return {
+      ...base,
+      pdfUrl: tierObj.pdfUrl || "",
+      pdfPublicId: tierObj.pdfPublicId || "",
+      pdfFileName: tierObj.pdfFileName || "",
+      youtubeId: tierObj.youtubeId || "",
+      youtubeUrl: tierObj.youtubeUrl || "",
+      steps: rows,
+    };
+  }
+
+  return {
+    ...base,
+    pdfUrl: "",
+    pdfPublicId: "",
+    pdfFileName: "",
+    youtubeId: "",
+    youtubeUrl: "",
+    steps: [],
+  };
+}
+
+/**
+ * Returns normalized pattern media with strict paid-content redaction per tier.
+ */
+function buildSafePatternMediaForAccess(
+  pattern,
+  { allowBeginner = false, allowAdvanced = false } = {}
+) {
+  const media = buildPatternResponseFields(pattern);
+  const beginnerTier = buildSafeTierPayload(
+    media.beginnerTier,
+    media.beginnerRows,
+    allowBeginner
+  );
+  const advancedTier = buildSafeTierPayload(
+    media.advancedTier,
+    media.advancedRows,
+    allowAdvanced
+  );
+
+  const allowedVideoUrl = allowBeginner
+    ? media.beginnerVideoUrl
+    : allowAdvanced
+      ? media.advancedVideoUrl
+      : "";
+  const allowedPdfUrl = allowBeginner
+    ? media.beginnerPdfUrl
+    : allowAdvanced
+      ? media.advancedPdfUrl
+      : "";
+
+  return {
+    coverImage: media.coverImage,
+    thumbnailUrl: media.thumbnailUrl,
+    galleryImages: media.galleryImages,
+    hasVideo: Boolean(
+      media.beginnerVideoUrl || media.advancedVideoUrl || media.videoUrl
+    ),
+    totalRows: beginnerTier.totalRows,
+    beginnerVideoUrl: allowBeginner ? media.beginnerVideoUrl : "",
+    advancedVideoUrl: allowAdvanced ? media.advancedVideoUrl : "",
+    videoUrl: allowedVideoUrl,
+    beginnerPdfUrl: allowBeginner ? media.beginnerPdfUrl : "",
+    advancedPdfUrl: allowAdvanced ? media.advancedPdfUrl : "",
+    pdfUrl: allowedPdfUrl,
+    beginnerRows: allowBeginner ? media.beginnerRows : [],
+    advancedRows: allowAdvanced ? media.advancedRows : [],
+    previewRows: beginnerTier.previewRows,
+    beginnerTier,
+    advancedTier,
+  };
+}
+
 module.exports = {
   generateDefaultPatternRows,
   normalizePatternRows,
   resolveTierVideo,
   cleanImageList,
   buildPatternResponseFields,
+  buildSafePatternMediaForAccess,
   isPatternTierFree,
   unlockPatternForStudent,
   incrementApprovedOrderCatalogCounters,
