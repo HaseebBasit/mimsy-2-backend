@@ -314,6 +314,12 @@ function buildPatternResponseFields(pattern) {
     pattern.videoUrl || begVideo.videoUrl || advVideo.videoUrl || ""
   ).trim();
 
+  const isFreeEffective = Boolean(
+    pattern.isFree ||
+      (Number(beginnerTier.priceUSD) === 0 &&
+        Number(advancedTier.priceUSD) === 0)
+  );
+
   return {
     coverImage,
     thumbnailUrl: coverImage,
@@ -323,11 +329,72 @@ function buildPatternResponseFields(pattern) {
     videoUrl: topLevelVideoUrl,
     beginnerPdfUrl,
     advancedPdfUrl,
+    pdfUrl: isFreeEffective ? beginnerPdfUrl || advancedPdfUrl : "",
     beginnerRows,
     advancedRows,
     beginnerTier,
     advancedTier,
   };
+}
+
+/**
+ * Checks whether a pattern or specific tier has zero price / is marked free.
+ */
+function isPatternTierFree(pattern, tier = "beginner") {
+  if (!pattern) return false;
+  if (pattern.isFree) return true;
+  if (tier === "advanced") {
+    return (
+      Number(
+        pattern.advancedTier?.priceUSD ?? pattern.beginnerTier?.priceUSD ?? 0
+      ) === 0
+    );
+  }
+  return Number(pattern.beginnerTier?.priceUSD ?? 0) === 0;
+}
+
+/**
+ * Unlocks a pattern tier immediately on the student's User document without duplicates.
+ */
+function unlockPatternForStudent(user, pattern, chosenTier = "beginner") {
+  const media = buildPatternResponseFields(pattern);
+  const tierKey = isPatternTierFree(pattern, chosenTier) && pattern.isFree
+    ? "free"
+    : chosenTier === "advanced"
+      ? "advanced"
+      : "beginner";
+  const tierInfo =
+    tierKey === "advanced" ? media.advancedTier : media.beginnerTier;
+
+  const existingIdx = (user.unlockedPatterns || []).findIndex(
+    (u) =>
+      u.slug === pattern.slug ||
+      (u.patternId && String(u.patternId) === String(pattern._id))
+  );
+
+  const existing = existingIdx >= 0 ? user.unlockedPatterns[existingIdx] : null;
+  const newEntry = {
+    patternId: pattern._id,
+    slug: pattern.slug,
+    title: pattern.title,
+    tier: tierKey,
+    hookSize: pattern.hookSize || "3.5mm hook",
+    pdfUrl: tierInfo?.pdfUrl || media.beginnerPdfUrl || "",
+    youtubeId: tierInfo?.youtubeId || "",
+    status: "unlocked",
+    completedRows: existing?.completedRows || [],
+    currentRow: existing?.currentRow || 1,
+    totalRows: tierInfo?.totalRows || existing?.totalRows || 16,
+    percentComplete: existing?.percentComplete || 0,
+  };
+
+  if (existingIdx >= 0) {
+    user.unlockedPatterns[existingIdx] = newEntry;
+  } else {
+    user.unlockedPatterns.unshift(newEntry);
+  }
+
+  return newEntry;
 }
 
 module.exports = {
@@ -336,4 +403,6 @@ module.exports = {
   resolveTierVideo,
   cleanImageList,
   buildPatternResponseFields,
+  isPatternTierFree,
+  unlockPatternForStudent,
 };

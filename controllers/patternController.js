@@ -5,12 +5,21 @@ const {
   isStripePaymentMethod,
   normalizePaymentMethod,
 } = require("../utils/paymentMethod");
-const { buildPatternResponseFields } = require("../utils/patternHelpers");
+const {
+  buildPatternResponseFields,
+  isPatternTierFree,
+  unlockPatternForStudent,
+} = require("../utils/patternHelpers");
 
 function serializePublicPattern(pattern) {
   const media = buildPatternResponseFields(pattern);
   const bPriceUsd = media.beginnerTier.priceUSD;
   const bPricePkr = media.beginnerTier.pricePKR;
+  const isEffectiveFree = Boolean(
+    pattern.isFree ||
+      (bPriceUsd === 0 &&
+        (!pattern.advancedTier || media.advancedTier.priceUSD === 0))
+  );
 
   return {
     id: String(pattern._id),
@@ -20,11 +29,12 @@ function serializePublicPattern(pattern) {
     hookSize: pattern.hookSize || "3.5mm hook",
     yarnWeight: pattern.yarnWeight || "Cotton DK (Weight 3)",
     estimatedTime: pattern.estimatedTime || "2–3 hours",
-    isFree: Boolean(pattern.isFree),
+    isFree: isEffectiveFree,
     downloadsCount: Number(pattern.downloadsCount) || 0,
     priceUsd: bPriceUsd,
     pricePkr: bPricePkr,
     ...media,
+    pdfUrl: isEffectiveFree ? media.beginnerPdfUrl || media.advancedPdfUrl : "",
     createdAt: pattern.createdAt,
   };
 }
@@ -96,9 +106,15 @@ async function getStudentLibrary(req, res) {
       );
 
       const latestOrder = orders.find((o) => o.itemId === pattern.slug);
+      const media = buildPatternResponseFields(pattern);
+      const patternIsFree = Boolean(
+        pattern.isFree ||
+          (media.beginnerTier.priceUSD === 0 &&
+            (!pattern.advancedTier || media.advancedTier.priceUSD === 0))
+      );
 
       let accessStatus = "locked";
-      if (pattern.isFree) {
+      if (patternIsFree) {
         accessStatus = "free";
       } else if (unlockedEntry || latestOrder?.status === "approved") {
         accessStatus = "unlocked";
@@ -108,13 +124,12 @@ async function getStudentLibrary(req, res) {
 
       const activeTierKey =
         unlockedEntry?.tier ||
-        (pattern.isFree
+        (patternIsFree
           ? "free"
           : pattern.advancedTier && !pattern.beginnerTier
             ? "advanced"
             : "beginner");
 
-      const media = buildPatternResponseFields(pattern);
       const defaultTotalRows =
         activeTierKey === "advanced"
           ? media.advancedTier.totalRows || 22
@@ -135,7 +150,7 @@ async function getStudentLibrary(req, res) {
         hookSize: pattern.hookSize,
         yarnWeight: pattern.yarnWeight,
         estimatedTime: pattern.estimatedTime,
-        isFree: pattern.isFree,
+        isFree: patternIsFree,
         ...media,
         accessStatus,
         unlockedTier: activeTierKey,
@@ -167,15 +182,113 @@ async function getStudentLibrary(req, res) {
   }
 }
 
+async function claimFreePatternInternal(user, pattern, requestedTier = "beginner") {
+  const chosenTier = requestedTier === "advanced" ? "advanced" : "beginner";
+  const newEntry = unlockPatternForStudent(user, pattern, chosenTier);
+  await user.save();
+
+  const existingOrder = await Order.findOne({
+    userId: user._id,
+    itemType: "pattern",
+    itemId: pattern.slug,
+    status: "approved",
+  });
+
+  if (!existingOrder) {
+    await Order.create({
+      userId: user._id,
+      itemType: "pattern",
+      itemId: pattern.slug,
+      itemTitle: pattern.title,
+      tier: newEntry.tier,
+      amountUSD: 0,
+      amountPKR: 0,
+      paymentMethod: "Free Access",
+      transactionId: `FREE-PAT-${Date.now()}`,
+      transactionRef: `FREE-PAT-${Date.now()}`,
+      receiptImageUrl: "",
+      status: "approved",
+    });
+  }
+
+  pattern.downloadsCount = (Number(pattern.downloadsCount) || 0) + 1;
+  await pattern.save();
+
+  const media = buildPatternResponseFields(pattern);
+  return {
+    accessStatus: "unlocked",
+    pdfUrl: newEntry.pdfUrl || media.beginnerPdfUrl || "",
+    videoUrl:
+      chosenTier === "advanced"
+        ? media.advancedVideoUrl || media.videoUrl
+        : media.beginnerVideoUrl || media.videoUrl,
+    unlockedPattern: newEntry,
+  };
+}
+
+/**
+ * POST /api/patterns/:slug/claim-free
+ * Unlocks a free ($0 or isFree: true) pattern immediately without any receipt or payment.
+ */
+async function claimFreePattern(req, res) {
+  try {
+    const { slug } = req.params;
+    const requestedTier = req.body?.tier === "advanced" ? "advanced" : "beginner";
+
+    const pattern = await Pattern.findOne({
+      slug,
+      isPublished: { $ne: false },
+    });
+    if (!pattern) {
+      return res.status(404).json({ message: "Pattern not found." });
+    }
+
+    if (!isPatternTierFree(pattern, requestedTier)) {
+      return res.status(400).json({
+        message: "This pattern tier requires payment verification.",
+      });
+    }
+
+    const result = await claimFreePatternInternal(
+      req.user,
+      pattern,
+      requestedTier
+    );
+
+    return res.status(200).json({
+      message: "Free pattern unlocked immediately in your library.",
+      ...result,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      message: "Could not claim free pattern.",
+    });
+  }
+}
+
 /**
  * POST /api/patterns/:slug/purchase-receipt
- * Creates a 'pending' Order for a Beginner or Advanced pattern tier.
+ * Creates a 'pending' Order for a paid pattern tier, or auto-unlocks immediately if $0 / isFree.
  */
 async function submitPatternPurchaseReceipt(req, res) {
   try {
     const { slug } = req.params;
     const { tier = "beginner", paymentMethod, transactionId, receiptImageUrl } =
       req.body;
+
+    const pattern = await Pattern.findOne({ slug });
+    if (!pattern) {
+      return res.status(404).json({ message: "Pattern not found." });
+    }
+
+    const chosenTier = tier === "advanced" ? "advanced" : "beginner";
+    if (isPatternTierFree(pattern, chosenTier)) {
+      const result = await claimFreePatternInternal(req.user, pattern, chosenTier);
+      return res.status(200).json({
+        message: "Free pattern unlocked immediately with zero payment required.",
+        ...result,
+      });
+    }
 
     if (!transactionId || !String(transactionId).trim() || !receiptImageUrl) {
       return res.status(400).json({
@@ -191,12 +304,6 @@ async function submitPatternPurchaseReceipt(req, res) {
       });
     }
 
-    const pattern = await Pattern.findOne({ slug });
-    if (!pattern) {
-      return res.status(404).json({ message: "Pattern not found." });
-    }
-
-    const chosenTier = tier === "advanced" ? "advanced" : "beginner";
     const tierDetails =
       chosenTier === "advanced"
         ? pattern.advancedTier || pattern.beginnerTier
@@ -338,21 +445,8 @@ async function togglePatternRowProgress(req, res) {
 
     let entry = (req.user.unlockedPatterns || []).find((u) => u.slug === slug);
 
-    if (!entry && pattern.isFree) {
-      req.user.unlockedPatterns.push({
-        patternId: pattern._id,
-        slug: pattern.slug,
-        title: pattern.title,
-        tier: "free",
-        hookSize: pattern.hookSize,
-        pdfUrl: pattern.beginnerTier?.pdfUrl || "",
-        status: "unlocked",
-        completedRows: [],
-        currentRow: 1,
-        totalRows: pattern.beginnerTier?.totalRows || 8,
-        percentComplete: 0,
-      });
-      entry = req.user.unlockedPatterns[req.user.unlockedPatterns.length - 1];
+    if (!entry && isPatternTierFree(pattern, "beginner")) {
+      entry = unlockPatternForStudent(req.user, pattern, "beginner");
     }
 
     if (!entry) {
@@ -418,6 +512,7 @@ module.exports = {
   getPublicPatterns,
   getPublicPatternBySlug,
   getStudentLibrary,
+  claimFreePattern,
   submitPatternPurchaseReceipt,
   verifyPatternOrder,
   togglePatternRowProgress,

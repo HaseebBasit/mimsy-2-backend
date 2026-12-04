@@ -24,7 +24,7 @@ const orderSchema = new mongoose.Schema(
     amountPKR: { type: Number, required: true },
     paymentMethod: {
       type: String,
-      enum: ["Local Bank", "JazzCash", "EasyPaisa"],
+      enum: ["Local Bank", "JazzCash", "EasyPaisa", "Free Access"],
       default: "JazzCash",
       required: true,
     },

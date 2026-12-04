@@ -54,7 +54,10 @@ async function getPublicResources(_req, res) {
     const [resourceItems, freePatterns, videoPatterns, publishedCourses, settings] =
       await Promise.all([
         ResourceItem.find({}).sort({ type: -1, createdAt: -1 }),
-        Pattern.find({ isFree: true, isPublished: { $ne: false } }).sort({
+        Pattern.find({
+          isPublished: { $ne: false },
+          $or: [{ isFree: true }, { "beginnerTier.priceUSD": 0 }],
+        }).sort({
           createdAt: -1,
         }),
         Pattern.find({
@@ -62,6 +65,8 @@ async function getPublicResources(_req, res) {
           $or: [
             { "beginnerTier.youtubeId": { $ne: "" } },
             { "advancedTier.youtubeId": { $ne: "" } },
+            { beginnerVideoUrl: { $ne: "" } },
+            { videoUrl: { $ne: "" } },
           ],
         }).sort({ createdAt: -1 }),
         Course.find({ isPublished: { $ne: false } }).sort({ createdAt: -1 }),
@@ -69,28 +74,65 @@ async function getPublicResources(_req, res) {
       ]);
 
     const starterPdfs = [
-      ...freePatterns.map((p) => ({
-        id: `pattern-${p._id}`,
-        slug: p.slug,
-        title: p.title,
-        subtitle: `${p.category} • ${p.hookSize}`,
-        category: p.category,
-        pdfUrl: p.beginnerTier?.pdfUrl || "",
-        pdfFileName:
-          p.beginnerTier?.pdfFileName || `${p.slug}.pdf`,
-        thumbnailUrl: p.thumbnailUrl || "",
-        totalRows: p.beginnerTier?.totalRows || 8,
-      })),
+      ...freePatterns.map((p) => {
+        const pdfUrl = String(
+          p.beginnerPdfUrl || p.beginnerTier?.pdfUrl || ""
+        ).trim();
+        const videoUrl = String(
+          p.beginnerVideoUrl || p.videoUrl || p.beginnerTier?.youtubeUrl || ""
+        ).trim();
+        const cover = String(p.coverImage || p.thumbnailUrl || "").trim();
+        return {
+          id: `pattern-${p._id}`,
+          slug: p.slug,
+          kind: "pattern",
+          isFree: true,
+          priceUsd: 0,
+          title: p.title,
+          subtitle: `${p.category} • ${p.hookSize}`,
+          category: p.category,
+          pdfUrl,
+          videoUrl,
+          pdfFileName:
+            p.beginnerTier?.pdfFileName || `${p.slug}.pdf`,
+          coverImage: cover,
+          thumbnailUrl: cover,
+          totalRows: p.beginnerTier?.totalRows || p.beginnerRows?.length || 16,
+        };
+      }),
+      ...publishedCourses
+        .filter((c) => Number(c.priceUSD) === 0 && c.pdfGuideUrl)
+        .map((c) => ({
+          id: `course-${c._id}`,
+          slug: c.slug,
+          kind: "course",
+          isFree: true,
+          priceUsd: 0,
+          title: c.title,
+          subtitle: `${c.category || "Free Mini-Course"} • ${c.level}`,
+          category: c.category || "Free Mini-Course",
+          pdfUrl: c.pdfGuideUrl || "",
+          videoUrl: c.previewYoutubeUrl || "",
+          pdfFileName: c.pdfFileName || `${c.slug}.pdf`,
+          coverImage: c.thumbnailUrl || "",
+          thumbnailUrl: c.thumbnailUrl || "",
+          totalRows: c.totalLectures || 1,
+        })),
       ...resourceItems
         .filter((r) => r.type === "free_pdf")
         .map((r) => ({
           id: String(r._id),
           slug: r.slug,
+          kind: "resource",
+          isFree: true,
+          priceUsd: 0,
           title: r.title,
           subtitle: r.summary || r.category,
           category: r.category,
           pdfUrl: r.pdfUrl || "",
+          videoUrl: "",
           pdfFileName: `${r.slug}.pdf`,
+          coverImage: "",
           thumbnailUrl: "",
           totalRows: 8,
         })),
@@ -102,38 +144,59 @@ async function getPublicResources(_req, res) {
         .map((r) => ({
           id: String(r._id),
           slug: r.slug,
+          isFree: true,
           title: r.title,
           topic: r.category || "Foundation Stitches",
           skillLevel: r.level || "Beginner Friendly",
           durationLabel: r.durationOrPages || "Video Guide",
           description: r.summary || "",
           youtubeId: r.youtubeId || "",
+          videoUrl: r.youtubeId
+            ? `https://www.youtube.com/watch?v=${r.youtubeId}`
+            : "",
           timestamps: Array.isArray(r.timestamps) ? r.timestamps : [],
         })),
       ...videoPatterns
-        .filter((p) => p.isFree && p.beginnerTier?.youtubeId)
-        .map((p) => ({
-          id: `vid-pattern-${p._id}`,
-          slug: p.slug,
-          title: p.title,
-          topic: p.category || "Foundation Stitches",
-          skillLevel: "Beginner Friendly",
-          durationLabel: p.estimatedTime || "Video Guide",
-          description: `${p.hookSize} tutorial walkthrough for ${p.title}.`,
-          youtubeId: p.beginnerTier?.youtubeId || "",
-          timestamps: [],
-        })),
+        .filter(
+          (p) =>
+            (p.isFree || Number(p.beginnerTier?.priceUSD) === 0) &&
+            (p.beginnerTier?.youtubeId || p.beginnerVideoUrl || p.videoUrl)
+        )
+        .map((p) => {
+          const videoUrl = String(
+            p.beginnerVideoUrl || p.videoUrl || p.beginnerTier?.youtubeUrl || ""
+          ).trim();
+          return {
+            id: `vid-pattern-${p._id}`,
+            slug: p.slug,
+            isFree: true,
+            title: p.title,
+            topic: p.category || "Foundation Stitches",
+            skillLevel: "Beginner Friendly",
+            durationLabel: p.estimatedTime || "Video Guide",
+            description: `${p.hookSize} tutorial walkthrough for ${p.title}.`,
+            youtubeId: p.beginnerTier?.youtubeId || "",
+            videoUrl,
+            timestamps: [],
+          };
+        }),
       ...publishedCourses
-        .filter((c) => Number(c.priceUSD) === 0 && c.previewYoutubeId)
+        .filter(
+          (c) =>
+            Number(c.priceUSD) === 0 &&
+            (c.previewYoutubeId || c.previewYoutubeUrl)
+        )
         .map((c) => ({
           id: `vid-course-${c._id}`,
           slug: c.slug,
+          isFree: true,
           title: c.title,
           topic: c.category || "Crochet Tips",
           skillLevel: c.level || "Beginner Friendly",
           durationLabel: `${c.totalHours || 1} hrs`,
           description: c.description || "",
-          youtubeId: c.previewYoutubeId,
+          youtubeId: c.previewYoutubeId || "",
+          videoUrl: c.previewYoutubeUrl || "",
           timestamps: [],
         })),
     ];

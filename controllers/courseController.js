@@ -58,6 +58,7 @@ async function getPublicCourses(_req, res) {
           level: course.level || "Beginner to Intermediate",
           description: course.description || "",
           thumbnailUrl: course.thumbnailUrl || "",
+          isFree: Number(course.priceUSD) === 0,
           priceUSD: Number(course.priceUSD) || 0,
           pricePKR: Number(course.pricePKR) || 0,
           totalLectures,
@@ -65,7 +66,13 @@ async function getPublicCourses(_req, res) {
           pdfCount: Number(course.pdfCount) || (course.pdfGuideUrl ? 1 : 0),
           previewYoutubeId: course.previewYoutubeId || "",
           previewYoutubeUrl: course.previewYoutubeUrl || "",
+          videoUrl:
+            course.previewYoutubeUrl ||
+            (course.previewYoutubeId
+              ? `https://www.youtube.com/watch?v=${course.previewYoutubeId}`
+              : ""),
           pdfGuideUrl: course.pdfGuideUrl || "",
+          pdfUrl: course.pdfGuideUrl || "",
           pdfFileName: course.pdfFileName || "",
           createdAt: course.createdAt,
         };
@@ -107,8 +114,9 @@ async function getStudentCatalog(req, res) {
           (o.courseId && String(o.courseId) === String(course._id))
       );
 
+      const courseIsFree = Number(course.priceUSD) === 0;
       let enrollmentStatus = "locked";
-      if (enrolled || latestOrder?.status === "approved") {
+      if (courseIsFree || enrolled || latestOrder?.status === "approved") {
         enrollmentStatus = "unlocked";
       } else if (latestOrder?.status === "pending") {
         enrollmentStatus = "pending";
@@ -157,15 +165,115 @@ async function getStudentCatalog(req, res) {
   }
 }
 
+async function enrollCourseForStudent(student, course) {
+  let enrolled = (student.enrolledCourses || []).find(
+    (c) =>
+      c.slug === course.slug ||
+      (c.courseId && String(c.courseId) === String(course._id))
+  );
+
+  if (!enrolled) {
+    const firstLecture = course.modules?.[0]?.lectures?.[0];
+    student.enrolledCourses.unshift({
+      courseId: course._id,
+      title: course.title,
+      slug: course.slug,
+      level: course.level,
+      totalLectures:
+        course.totalLectures ||
+        (course.modules || []).reduce((sum, m) => sum + (m.lectures?.length || 0), 0),
+      completedLectureIds: [],
+      lastWatchedLectureId: firstLecture?.id || "",
+      lastWatchedLectureTitle: firstLecture?.title || "",
+      percentComplete: 0,
+    });
+    await student.save();
+    enrolled = student.enrolledCourses[0];
+  }
+
+  return enrolled;
+}
+
+/**
+ * POST /api/courses/:slug/claim-free
+ * Unlocks/enrolls a free ($0) course immediately with zero receipt upload.
+ */
+async function claimFreeCourse(req, res) {
+  try {
+    const { slug } = req.params;
+    const course = await Course.findOne({
+      slug,
+      isPublished: { $ne: false },
+    });
+    if (!course) {
+      return res.status(404).json({ message: "Course not found." });
+    }
+
+    if (Number(course.priceUSD) !== 0) {
+      return res.status(400).json({
+        message: "This course requires payment verification.",
+      });
+    }
+
+    const enrolled = await enrollCourseForStudent(req.user, course);
+    const existingOrder = await Order.findOne({
+      userId: req.user._id,
+      itemType: "course",
+      itemId: course.slug,
+      status: "approved",
+    });
+
+    if (!existingOrder) {
+      await Order.create({
+        userId: req.user._id,
+        courseId: course._id,
+        itemType: "course",
+        itemId: course.slug,
+        itemTitle: course.title,
+        tier: course.level || "Beginner",
+        amountUSD: 0,
+        amountPKR: 0,
+        paymentMethod: "Free Access",
+        transactionId: `FREE-CRS-${Date.now()}`,
+        transactionRef: `FREE-CRS-${Date.now()}`,
+        receiptImageUrl: "",
+        status: "approved",
+      });
+    }
+
+    return res.status(200).json({
+      message: "Free course unlocked immediately in your library.",
+      enrollmentStatus: "unlocked",
+      pdfUrl: course.pdfGuideUrl || "",
+      videoUrl: course.previewYoutubeUrl || "",
+      enrolledCourse: enrolled,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      message: "Could not claim free course.",
+    });
+  }
+}
+
 /**
  * POST /api/courses/:slug/purchase-receipt
  * Saves a manual transfer receipt (Bank Transfer / JazzCash / EasyPaisa)
- * with status 'pending' for admin review.
+ * or unlocks free ($0) courses immediately without requiring a receipt.
  */
 async function submitPurchaseReceipt(req, res) {
   try {
     const { slug } = req.params;
     const { paymentMethod, transactionId, receiptImageUrl } = req.body;
+
+    const course = await Course.findOne({ slug });
+    if (!course) {
+      return res.status(404).json({ message: "Course not found." });
+    }
+
+    if (Number(course.priceUSD) === 0) {
+      req.params.slug = course.slug;
+      return claimFreeCourse(req, res);
+    }
 
     if (!transactionId || !String(transactionId).trim() || !receiptImageUrl) {
       return res.status(400).json({
@@ -179,11 +287,6 @@ async function submitPurchaseReceipt(req, res) {
         message:
           "Stripe / Card payments are disabled. Please pay via Local Bank, JazzCash, or EasyPaisa.",
       });
-    }
-
-    const course = await Course.findOne({ slug });
-    if (!course) {
-      return res.status(404).json({ message: "Course not found." });
     }
 
     const normalizedMethod = normalizePaymentMethod(paymentMethod);
@@ -308,17 +411,18 @@ async function toggleCourseLecture(req, res) {
     const { slug, lectureId } = req.params;
     const { lectureTitle } = req.body || {};
 
-    const enrolled = (req.user.enrolledCourses || []).find(
-      (c) => c.slug === slug
-    );
+    const courseDoc = await Course.findOne({ slug });
+    let enrolled = (req.user.enrolledCourses || []).find((c) => c.slug === slug);
+
+    if (!enrolled && courseDoc && Number(courseDoc.priceUSD) === 0) {
+      enrolled = await enrollCourseForStudent(req.user, courseDoc);
+    }
 
     if (!enrolled) {
       return res.status(403).json({
         message: "You must unlock this course before tracking lecture progress.",
       });
     }
-
-    const courseDoc = await Course.findOne({ slug });
     const totalLectures =
       courseDoc?.totalLectures ||
       enrolled.totalLectures ||
@@ -432,6 +536,7 @@ async function postCourseQuestion(req, res) {
 module.exports = {
   getPublicCourses,
   getStudentCatalog,
+  claimFreeCourse,
   submitPurchaseReceipt,
   verifyCourseOrder,
   toggleCourseLecture,

@@ -2,6 +2,7 @@ const express = require("express");
 const {
   getPublicCourses,
   getStudentCatalog,
+  claimFreeCourse,
   submitPurchaseReceipt,
   verifyCourseOrder,
   toggleCourseLecture,
@@ -14,6 +15,7 @@ const router = express.Router();
 
 router.get("/public", getPublicCourses);
 router.get("/student-catalog", protect, getStudentCatalog);
+router.post("/:slug/claim-free", protect, claimFreeCourse);
 router.post("/:slug/purchase-receipt", protect, submitPurchaseReceipt);
 router.patch("/orders/:orderId/verify", protect, adminOnly, verifyCourseOrder);
 router.patch("/:slug/lectures/:lectureId/toggle", protect, toggleCourseLecture);

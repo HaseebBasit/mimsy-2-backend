@@ -12,6 +12,8 @@ const { validateRequiredSecurityEnv } = require("./config/secrets");
 const { protect } = require("./middleware/authMiddleware");
 const Order = require("./models/Order");
 const Pattern = require("./models/Pattern");
+const Course = require("./models/Course");
+const ResourceItem = require("./models/ResourceItem");
 
 const authRoutes = require("./routes/authRoutes");
 const dashboardRoutes = require("./routes/dashboardRoutes");
@@ -141,8 +143,8 @@ app.get("/api/uploads/covers/:filename", (req, res) => {
   }
 });
 
-// Authenticated access for local upload fallback files (never exposed publicly)
-app.get("/api/uploads/:subfolder/:filename", protect, async (req, res) => {
+// Access for local upload fallback files (public for verified free/resource PDFs, authenticated otherwise)
+app.get("/api/uploads/:subfolder/:filename", async (req, res, next) => {
   try {
     const subfolder = String(req.params.subfolder || "");
     if (subfolder !== "receipts" && subfolder !== "pdfs") {
@@ -164,34 +166,66 @@ app.get("/api/uploads/:subfolder/:filename", protect, async (req, res) => {
       return res.status(404).json({ message: "File not found." });
     }
 
-    if (req.user.role !== "admin") {
-      const requestedPath = `/api/uploads/${subfolder}/${safeFileName}`;
-      if (subfolder === "receipts") {
-        const ownsReceipt = await Order.exists({
-          userId: req.user._id,
-          receiptImageUrl: requestedPath,
-        });
-        if (!ownsReceipt) {
-          return res.status(403).json({ message: "Forbidden." });
-        }
-      } else if (subfolder === "pdfs") {
-        const hasUnlocked = (req.user.unlockedPatterns || []).some(
-          (p) => p.pdfUrl === requestedPath
-        );
-        const isFreePattern = await Pattern.exists({
-          isFree: true,
+    const requestedPath = `/api/uploads/${subfolder}/${safeFileName}`;
+
+    if (subfolder === "pdfs") {
+      const [isFreePattern, isFreeCourse, isFreeResource] = await Promise.all([
+        Pattern.exists({
           isPublished: { $ne: false },
-          "beginnerTier.pdfUrl": requestedPath,
-        });
-        if (!hasUnlocked && !isFreePattern) {
-          return res.status(403).json({ message: "Forbidden." });
-        }
+          $or: [{ isFree: true }, { "beginnerTier.priceUSD": 0 }],
+          $and: [
+            {
+              $or: [
+                { "beginnerTier.pdfUrl": requestedPath },
+                { beginnerPdfUrl: requestedPath },
+              ],
+            },
+          ],
+        }),
+        Course.exists({
+          priceUSD: 0,
+          isPublished: { $ne: false },
+          pdfGuideUrl: requestedPath,
+        }),
+        ResourceItem.exists({
+          pdfUrl: requestedPath,
+        }),
+      ]);
+
+      if (isFreePattern || isFreeCourse || isFreeResource) {
+        return res.sendFile(fullPath);
       }
     }
 
-    return res.sendFile(fullPath);
+    return protect(req, res, async (authErr) => {
+      if (authErr) return next(authErr);
+      try {
+        if (req.user.role !== "admin") {
+          if (subfolder === "receipts") {
+            const ownsReceipt = await Order.exists({
+              userId: req.user._id,
+              receiptImageUrl: requestedPath,
+            });
+            if (!ownsReceipt) {
+              return res.status(403).json({ message: "Forbidden." });
+            }
+          } else if (subfolder === "pdfs") {
+            const hasUnlocked = (req.user.unlockedPatterns || []).some(
+              (p) => p.pdfUrl === requestedPath
+            );
+            if (!hasUnlocked) {
+              return res.status(403).json({ message: "Forbidden." });
+            }
+          }
+        }
+        return res.sendFile(fullPath);
+      } catch (err) {
+        console.error("Protected upload read error:", err);
+        return res.status(500).json({ message: "Could not read file." });
+      }
+    });
   } catch (error) {
-    console.error("Protected upload read error:", error);
+    console.error("Upload read error:", error);
     return res.status(500).json({ message: "Could not read file." });
   }
 });
