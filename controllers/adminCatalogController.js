@@ -1,12 +1,20 @@
 const fs = require("fs");
 const Pattern = require("../models/Pattern");
 const Course = require("../models/Course");
-const { uploadPdfToCloudinary } = require("../config/cloudinary");
 const {
-  extractYoutubeId,
+  uploadPdfToCloudinary,
+  uploadCoverImageToCloudinary,
+} = require("../config/cloudinary");
+const {
   parseYoutubeVideo,
   uploadUnlistedVideoToYoutube,
 } = require("../utils/youtubeHelper");
+const {
+  normalizePatternRows,
+  resolveTierVideo,
+  cleanImageList,
+  buildPatternResponseFields,
+} = require("../utils/patternHelpers");
 
 function slugifyTitle(title) {
   return (
@@ -18,6 +26,7 @@ function slugifyTitle(title) {
 }
 
 function formatPatternItem(p) {
+  const media = buildPatternResponseFields(p);
   return {
     id: String(p._id),
     kind: "pattern",
@@ -25,41 +34,15 @@ function formatPatternItem(p) {
     slug: p.slug,
     category: p.category,
     hookSize: p.hookSize || "3.5mm hook",
+    yarnWeight: p.yarnWeight || "Cotton DK (Weight 3)",
+    estimatedTime: p.estimatedTime || "2–3 hours",
     level: p.isFree ? "Free Resource" : "Dual-Tier Pattern",
-    thumbnailUrl: p.thumbnailUrl || "",
     isFree: Boolean(p.isFree),
     isPublished: p.isPublished !== false,
     metricsCount: Number(p.downloadsCount) || 0,
-    beginnerTier: {
-      priceUSD: p.isFree ? 0 : Number(p.beginnerTier?.priceUSD) || 0,
-      pricePKR: p.isFree ? 0 : Number(p.beginnerTier?.pricePKR) || 0,
-      pdfUrl: p.beginnerTier?.pdfUrl || "",
-      pdfPublicId: p.beginnerTier?.pdfPublicId || "",
-      pdfFileName: p.beginnerTier?.pdfFileName || "",
-      youtubeId: p.beginnerTier?.youtubeId || "",
-      youtubeUrl: p.beginnerTier?.youtubeUrl || "",
-      totalRows: Number(p.beginnerTier?.totalRows) || 12,
-    },
-    advancedTier: {
-      priceUSD: p.isFree
-        ? 0
-        : Number(p.advancedTier?.priceUSD) ||
-          Number(p.beginnerTier?.priceUSD) ||
-          0,
-      pricePKR: p.isFree
-        ? 0
-        : Number(p.advancedTier?.pricePKR) ||
-          Number(p.beginnerTier?.pricePKR) ||
-          0,
-      pdfUrl: p.advancedTier?.pdfUrl || "",
-      pdfPublicId: p.advancedTier?.pdfPublicId || "",
-      pdfFileName: p.advancedTier?.pdfFileName || "",
-      youtubeId: p.advancedTier?.youtubeId || "",
-      youtubeUrl: p.advancedTier?.youtubeUrl || "",
-      totalRows: Number(p.advancedTier?.totalRows) || 18,
-    },
-    priceUSD: p.isFree ? 0 : Number(p.beginnerTier?.priceUSD) || 0,
-    pricePKR: p.isFree ? 0 : Number(p.beginnerTier?.pricePKR) || 0,
+    ...media,
+    priceUSD: media.beginnerTier.priceUSD,
+    pricePKR: media.beginnerTier.pricePKR,
     createdAt: p.createdAt,
   };
 }
@@ -74,6 +57,15 @@ function formatCourseItem(c) {
     hookSize: `${c.totalLectures || 12} lectures`,
     level: c.level || "Beginner to Intermediate",
     thumbnailUrl: c.thumbnailUrl || "",
+    coverImage: c.thumbnailUrl || "",
+    galleryImages: [],
+    beginnerVideoUrl: c.previewYoutubeUrl || "",
+    advancedVideoUrl: c.previewYoutubeUrl || "",
+    videoUrl: c.previewYoutubeUrl || "",
+    beginnerPdfUrl: c.pdfGuideUrl || "",
+    advancedPdfUrl: c.pdfGuideUrl || "",
+    beginnerRows: [],
+    advancedRows: [],
     isFree: Number(c.priceUSD) === 0,
     isPublished: c.isPublished !== false,
     metricsCount: Number(c.enrolledCount) || 0,
@@ -101,6 +93,33 @@ function formatCourseItem(c) {
     pricePKR: Number(c.pricePKR) || 0,
     createdAt: c.createdAt,
   };
+}
+
+async function uploadImageFile(req, res) {
+  try {
+    if (!req.file || !req.file.buffer) {
+      return res
+        .status(400)
+        .json({ message: "An image file ('image') is required." });
+    }
+
+    const originalName = req.file.originalname || "cover.png";
+    const uploaded = await uploadCoverImageToCloudinary(
+      req.file.buffer,
+      originalName
+    );
+
+    return res.status(201).json({
+      url: uploaded.url,
+      imageUrl: uploaded.url,
+      publicId: uploaded.publicId,
+      fileName: originalName,
+    });
+  } catch (error) {
+    return res.status(400).json({
+      message: error.message || "Could not upload cover image.",
+    });
+  }
 }
 
 async function uploadPdfFile(req, res) {
@@ -210,6 +229,78 @@ async function getAdminCatalog(_req, res) {
   }
 }
 
+function buildTierInput({
+  tierKey,
+  projectTitle,
+  isFree,
+  incomingTier,
+  existingTier,
+  explicitVideoUrl,
+  explicitPdfUrl,
+  explicitRows,
+  existingRows,
+  defaultRowCount,
+}) {
+  const existingObj = existingTier?.toObject?.() || existingTier || {};
+  const videoInput =
+    explicitVideoUrl ??
+    incomingTier?.youtubeUrl ??
+    incomingTier?.youtubeId ??
+    existingObj.youtubeUrl ??
+    existingObj.youtubeId ??
+    "";
+  const resolvedVideo = resolveTierVideo(videoInput, existingObj);
+
+  const resolvedPdfUrl = String(
+    explicitPdfUrl ?? incomingTier?.pdfUrl ?? existingObj.pdfUrl ?? ""
+  ).trim();
+
+  const candidateRows =
+    explicitRows !== undefined
+      ? explicitRows
+      : incomingTier?.steps !== undefined
+        ? incomingTier.steps
+        : existingRows !== undefined && existingRows.length > 0
+          ? existingRows
+          : existingObj.steps;
+
+  const requestedRowTotal =
+    Number(incomingTier?.totalRows ?? existingObj.totalRows) || defaultRowCount;
+
+  const normalizedRows = normalizePatternRows(
+    candidateRows,
+    requestedRowTotal,
+    projectTitle,
+    tierKey
+  );
+
+  return {
+    tierDoc: {
+      ...existingObj,
+      priceUSD: isFree
+        ? 0
+        : Number(incomingTier?.priceUSD ?? existingObj.priceUSD) || 0,
+      pricePKR: isFree
+        ? 0
+        : Number(incomingTier?.pricePKR ?? existingObj.pricePKR) || 0,
+      pdfUrl: resolvedPdfUrl,
+      pdfPublicId: String(
+        incomingTier?.pdfPublicId ?? existingObj.pdfPublicId ?? ""
+      ).trim(),
+      pdfFileName: String(
+        incomingTier?.pdfFileName ?? existingObj.pdfFileName ?? ""
+      ).trim(),
+      youtubeId: resolvedVideo.youtubeId,
+      youtubeUrl: resolvedVideo.videoUrl,
+      totalRows: normalizedRows.length,
+      steps: normalizedRows,
+    },
+    videoUrl: resolvedVideo.videoUrl,
+    pdfUrl: resolvedPdfUrl,
+    rows: normalizedRows,
+  };
+}
+
 async function createCatalogItem(req, res) {
   try {
     const {
@@ -217,8 +308,19 @@ async function createCatalogItem(req, res) {
       title,
       category,
       hookSize,
+      yarnWeight,
+      estimatedTime,
       level,
       thumbnailUrl,
+      coverImage,
+      galleryImages,
+      beginnerVideoUrl,
+      advancedVideoUrl,
+      videoUrl,
+      beginnerPdfUrl,
+      advancedPdfUrl,
+      beginnerRows,
+      advancedRows,
       isFree,
       isPublished,
       beginnerTier,
@@ -239,6 +341,7 @@ async function createCatalogItem(req, res) {
     const isCourse =
       kind === "course" || category === "Masterclass Course";
     const baseSlug = slugifyTitle(title);
+    const resolvedCover = String(coverImage || thumbnailUrl || "").trim();
 
     if (isCourse) {
       const exists = await Course.findOne({ slug: baseSlug });
@@ -251,7 +354,11 @@ async function createCatalogItem(req, res) {
         : Number(pricePKR ?? beginnerTier?.pricePKR) || 8100;
 
       const parsedCourseVideo = parseYoutubeVideo(
-        youtubeId || beginnerTier?.youtubeUrl || beginnerTier?.youtubeId
+        beginnerVideoUrl ||
+          videoUrl ||
+          youtubeId ||
+          beginnerTier?.youtubeUrl ||
+          beginnerTier?.youtubeId
       );
 
       const created = await Course.create({
@@ -263,18 +370,19 @@ async function createCatalogItem(req, res) {
         )
           ? level
           : "Beginner to Intermediate",
-        thumbnailUrl: thumbnailUrl || "",
+        thumbnailUrl: resolvedCover,
         priceUSD: usd,
         pricePKR: pkr,
         isPublished: isPublished !== false,
         previewYoutubeId: parsedCourseVideo.youtubeId,
         previewYoutubeUrl: parsedCourseVideo.youtubeUrl,
-        pdfGuideUrl: pdfUrl || beginnerTier?.pdfUrl || "",
+        pdfGuideUrl: pdfUrl || beginnerPdfUrl || beginnerTier?.pdfUrl || "",
         pdfPublicId: req.body.pdfPublicId || beginnerTier?.pdfPublicId || "",
         pdfFileName: pdfFileName || beginnerTier?.pdfFileName || "",
         totalLectures: 12,
         totalHours: 6,
-        pdfCount: pdfUrl || beginnerTier?.pdfUrl ? 1 : 0,
+        pdfCount:
+          pdfUrl || beginnerPdfUrl || beginnerTier?.pdfUrl ? 1 : 0,
       });
 
       return res.status(201).json({ item: formatCourseItem(created) });
@@ -283,43 +391,53 @@ async function createCatalogItem(req, res) {
     const exists = await Pattern.findOne({ slug: baseSlug });
     const slug = exists ? `${baseSlug}-${Date.now()}` : baseSlug;
     const freeFlag = Boolean(isFree);
-    const parsedBeginnerVideo = parseYoutubeVideo(
-      beginnerTier?.youtubeUrl || beginnerTier?.youtubeId
-    );
-    const parsedAdvancedVideo = parseYoutubeVideo(
-      advancedTier?.youtubeUrl || advancedTier?.youtubeId
-    );
+    const trimmedTitle = String(title).trim();
+
+    const begBuilt = buildTierInput({
+      tierKey: "beginner",
+      projectTitle: trimmedTitle,
+      isFree: freeFlag,
+      incomingTier: beginnerTier,
+      explicitVideoUrl: beginnerVideoUrl ?? videoUrl,
+      explicitPdfUrl: beginnerPdfUrl ?? pdfUrl,
+      explicitRows: beginnerRows,
+      defaultRowCount: 16,
+    });
+
+    const advBuilt = buildTierInput({
+      tierKey: "advanced",
+      projectTitle: trimmedTitle,
+      isFree: freeFlag,
+      incomingTier: advancedTier,
+      explicitVideoUrl: advancedVideoUrl,
+      explicitPdfUrl: advancedPdfUrl,
+      explicitRows: advancedRows,
+      defaultRowCount: 22,
+    });
 
     const createdPattern = await Pattern.create({
-      title: String(title).trim(),
+      title: trimmedTitle,
       slug,
       category: String(category).trim(),
       hookSize: hookSize || "3.5mm hook",
-      thumbnailUrl: thumbnailUrl || "",
+      yarnWeight: yarnWeight || "Cotton DK (Weight 3)",
+      estimatedTime: estimatedTime || "2–3 hours",
+      thumbnailUrl: resolvedCover,
+      coverImage: resolvedCover,
+      galleryImages: cleanImageList(galleryImages),
+      beginnerVideoUrl: begBuilt.videoUrl,
+      advancedVideoUrl: advBuilt.videoUrl,
+      videoUrl: String(
+        videoUrl || begBuilt.videoUrl || advBuilt.videoUrl || ""
+      ).trim(),
+      beginnerPdfUrl: begBuilt.pdfUrl,
+      advancedPdfUrl: advBuilt.pdfUrl,
+      beginnerRows: begBuilt.rows,
+      advancedRows: advBuilt.rows,
       isFree: freeFlag,
       isPublished: isPublished !== false,
-      beginnerTier: {
-        priceUSD: freeFlag ? 0 : Number(beginnerTier?.priceUSD) || 0,
-        pricePKR: freeFlag ? 0 : Number(beginnerTier?.pricePKR) || 0,
-        pdfUrl: beginnerTier?.pdfUrl || "",
-        pdfPublicId: beginnerTier?.pdfPublicId || "",
-        pdfFileName: beginnerTier?.pdfFileName || "",
-        youtubeId: parsedBeginnerVideo.youtubeId,
-        youtubeUrl: parsedBeginnerVideo.youtubeUrl,
-        totalRows: Number(beginnerTier?.totalRows) || 12,
-        steps: [],
-      },
-      advancedTier: {
-        priceUSD: freeFlag ? 0 : Number(advancedTier?.priceUSD) || 0,
-        pricePKR: freeFlag ? 0 : Number(advancedTier?.pricePKR) || 0,
-        pdfUrl: advancedTier?.pdfUrl || "",
-        pdfPublicId: advancedTier?.pdfPublicId || "",
-        pdfFileName: advancedTier?.pdfFileName || "",
-        youtubeId: parsedAdvancedVideo.youtubeId,
-        youtubeUrl: parsedAdvancedVideo.youtubeUrl,
-        totalRows: Number(advancedTier?.totalRows) || 18,
-        steps: [],
-      },
+      beginnerTier: begBuilt.tierDoc,
+      advancedTier: advBuilt.tierDoc,
     });
 
     return res.status(201).json({ item: formatPatternItem(createdPattern) });
@@ -337,8 +455,19 @@ async function updateCatalogItem(req, res) {
       title,
       category,
       hookSize,
+      yarnWeight,
+      estimatedTime,
       level,
       thumbnailUrl,
+      coverImage,
+      galleryImages,
+      beginnerVideoUrl,
+      advancedVideoUrl,
+      videoUrl,
+      beginnerPdfUrl,
+      advancedPdfUrl,
+      beginnerRows,
+      advancedRows,
       isFree,
       isPublished,
       beginnerTier,
@@ -361,8 +490,21 @@ async function updateCatalogItem(req, res) {
       if (typeof hookSize === "string" && hookSize.trim()) {
         pattern.hookSize = hookSize.trim();
       }
-      if (typeof thumbnailUrl === "string") {
-        pattern.thumbnailUrl = thumbnailUrl;
+      if (typeof yarnWeight === "string" && yarnWeight.trim()) {
+        pattern.yarnWeight = yarnWeight.trim();
+      }
+      if (typeof estimatedTime === "string" && estimatedTime.trim()) {
+        pattern.estimatedTime = estimatedTime.trim();
+      }
+      if (typeof coverImage === "string") {
+        pattern.coverImage = coverImage.trim();
+        pattern.thumbnailUrl = coverImage.trim();
+      } else if (typeof thumbnailUrl === "string") {
+        pattern.thumbnailUrl = thumbnailUrl.trim();
+        pattern.coverImage = thumbnailUrl.trim();
+      }
+      if (Array.isArray(galleryImages)) {
+        pattern.galleryImages = cleanImageList(galleryImages);
       }
       if (typeof isFree === "boolean") {
         pattern.isFree = isFree;
@@ -372,71 +514,44 @@ async function updateCatalogItem(req, res) {
       }
 
       const freeFlag = pattern.isFree;
-      if (beginnerTier) {
-        const parsedBegVideo = parseYoutubeVideo(
-          beginnerTier.youtubeUrl ??
-            beginnerTier.youtubeId ??
-            pattern.beginnerTier?.youtubeId ??
-            ""
-        );
-        pattern.beginnerTier = {
-          ...(pattern.beginnerTier?.toObject?.() || pattern.beginnerTier || {}),
-          priceUSD: freeFlag
-            ? 0
-            : Number(beginnerTier.priceUSD ?? pattern.beginnerTier?.priceUSD) || 0,
-          pricePKR: freeFlag
-            ? 0
-            : Number(beginnerTier.pricePKR ?? pattern.beginnerTier?.pricePKR) || 0,
-          pdfUrl: beginnerTier.pdfUrl ?? pattern.beginnerTier?.pdfUrl ?? "",
-          pdfPublicId:
-            beginnerTier.pdfPublicId ??
-            pattern.beginnerTier?.pdfPublicId ??
-            "",
-          pdfFileName:
-            beginnerTier.pdfFileName ??
-            pattern.beginnerTier?.pdfFileName ??
-            "",
-          youtubeId: parsedBegVideo.youtubeId,
-          youtubeUrl: parsedBegVideo.youtubeUrl,
-          totalRows:
-            Number(
-              beginnerTier.totalRows ?? pattern.beginnerTier?.totalRows
-            ) || 12,
-        };
-      }
 
-      if (advancedTier) {
-        const parsedAdvVideo = parseYoutubeVideo(
-          advancedTier.youtubeUrl ??
-            advancedTier.youtubeId ??
-            pattern.advancedTier?.youtubeId ??
-            ""
-        );
-        pattern.advancedTier = {
-          ...(pattern.advancedTier?.toObject?.() || pattern.advancedTier || {}),
-          priceUSD: freeFlag
-            ? 0
-            : Number(advancedTier.priceUSD ?? pattern.advancedTier?.priceUSD) || 0,
-          pricePKR: freeFlag
-            ? 0
-            : Number(advancedTier.pricePKR ?? pattern.advancedTier?.pricePKR) || 0,
-          pdfUrl: advancedTier.pdfUrl ?? pattern.advancedTier?.pdfUrl ?? "",
-          pdfPublicId:
-            advancedTier.pdfPublicId ??
-            pattern.advancedTier?.pdfPublicId ??
-            "",
-          pdfFileName:
-            advancedTier.pdfFileName ??
-            pattern.advancedTier?.pdfFileName ??
-            "",
-          youtubeId: parsedAdvVideo.youtubeId,
-          youtubeUrl: parsedAdvVideo.youtubeUrl,
-          totalRows:
-            Number(
-              advancedTier.totalRows ?? pattern.advancedTier?.totalRows
-            ) || 18,
-        };
-      }
+      const begBuilt = buildTierInput({
+        tierKey: "beginner",
+        projectTitle: pattern.title,
+        isFree: freeFlag,
+        incomingTier: beginnerTier,
+        existingTier: pattern.beginnerTier,
+        explicitVideoUrl: beginnerVideoUrl ?? videoUrl,
+        explicitPdfUrl: beginnerPdfUrl ?? pdfUrl,
+        explicitRows: beginnerRows,
+        existingRows: pattern.beginnerRows,
+        defaultRowCount: 16,
+      });
+
+      const advBuilt = buildTierInput({
+        tierKey: "advanced",
+        projectTitle: pattern.title,
+        isFree: freeFlag,
+        incomingTier: advancedTier,
+        existingTier: pattern.advancedTier,
+        explicitVideoUrl: advancedVideoUrl,
+        explicitPdfUrl: advancedPdfUrl,
+        explicitRows: advancedRows,
+        existingRows: pattern.advancedRows,
+        defaultRowCount: 22,
+      });
+
+      pattern.beginnerTier = begBuilt.tierDoc;
+      pattern.advancedTier = advBuilt.tierDoc;
+      pattern.beginnerVideoUrl = begBuilt.videoUrl;
+      pattern.advancedVideoUrl = advBuilt.videoUrl;
+      pattern.videoUrl = String(
+        videoUrl ?? begBuilt.videoUrl ?? advBuilt.videoUrl ?? pattern.videoUrl ?? ""
+      ).trim();
+      pattern.beginnerPdfUrl = begBuilt.pdfUrl;
+      pattern.advancedPdfUrl = advBuilt.pdfUrl;
+      pattern.beginnerRows = begBuilt.rows;
+      pattern.advancedRows = advBuilt.rows;
 
       await pattern.save();
       return res.json({ item: formatPatternItem(pattern) });
@@ -456,8 +571,10 @@ async function updateCatalogItem(req, res) {
     if (typeof level === "string" && level.trim()) {
       course.level = level.trim();
     }
-    if (typeof thumbnailUrl === "string") {
-      course.thumbnailUrl = thumbnailUrl;
+    if (typeof coverImage === "string") {
+      course.thumbnailUrl = coverImage.trim();
+    } else if (typeof thumbnailUrl === "string") {
+      course.thumbnailUrl = thumbnailUrl.trim();
     }
     if (typeof isPublished === "boolean") {
       course.isPublished = isPublished;
@@ -468,8 +585,8 @@ async function updateCatalogItem(req, res) {
     course.pricePKR = isFree
       ? 0
       : Number(pricePKR ?? beginnerTier?.pricePKR ?? course.pricePKR) || 0;
-    if (pdfUrl || beginnerTier?.pdfUrl) {
-      course.pdfGuideUrl = pdfUrl || beginnerTier?.pdfUrl;
+    if (pdfUrl || beginnerPdfUrl || beginnerTier?.pdfUrl) {
+      course.pdfGuideUrl = pdfUrl || beginnerPdfUrl || beginnerTier?.pdfUrl;
     }
     if (req.body.pdfPublicId || beginnerTier?.pdfPublicId) {
       course.pdfPublicId = req.body.pdfPublicId || beginnerTier?.pdfPublicId;
@@ -477,9 +594,19 @@ async function updateCatalogItem(req, res) {
     if (pdfFileName || beginnerTier?.pdfFileName) {
       course.pdfFileName = pdfFileName || beginnerTier?.pdfFileName;
     }
-    if (youtubeId || beginnerTier?.youtubeUrl || beginnerTier?.youtubeId) {
+    if (
+      beginnerVideoUrl ||
+      videoUrl ||
+      youtubeId ||
+      beginnerTier?.youtubeUrl ||
+      beginnerTier?.youtubeId
+    ) {
       const parsedCourseUpd = parseYoutubeVideo(
-        youtubeId || beginnerTier?.youtubeUrl || beginnerTier?.youtubeId
+        beginnerVideoUrl ||
+          videoUrl ||
+          youtubeId ||
+          beginnerTier?.youtubeUrl ||
+          beginnerTier?.youtubeId
       );
       course.previewYoutubeId = parsedCourseUpd.youtubeId;
       course.previewYoutubeUrl = parsedCourseUpd.youtubeUrl;
@@ -548,6 +675,7 @@ async function deleteCatalogItem(req, res) {
 }
 
 module.exports = {
+  uploadImageFile,
   uploadPdfFile,
   uploadVideoFile,
   getAdminCatalog,

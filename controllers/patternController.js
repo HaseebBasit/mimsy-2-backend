@@ -5,14 +5,12 @@ const {
   isStripePaymentMethod,
   normalizePaymentMethod,
 } = require("../utils/paymentMethod");
+const { buildPatternResponseFields } = require("../utils/patternHelpers");
 
 function serializePublicPattern(pattern) {
-  const bPriceUsd = pattern.isFree
-    ? 0
-    : Number(pattern.beginnerTier?.priceUSD) || 0;
-  const bPricePkr = pattern.isFree
-    ? 0
-    : Number(pattern.beginnerTier?.pricePKR) || 0;
+  const media = buildPatternResponseFields(pattern);
+  const bPriceUsd = media.beginnerTier.priceUSD;
+  const bPricePkr = media.beginnerTier.pricePKR;
 
   return {
     id: String(pattern._id),
@@ -22,13 +20,11 @@ function serializePublicPattern(pattern) {
     hookSize: pattern.hookSize || "3.5mm hook",
     yarnWeight: pattern.yarnWeight || "Cotton DK (Weight 3)",
     estimatedTime: pattern.estimatedTime || "2–3 hours",
-    thumbnailUrl: pattern.thumbnailUrl || "",
     isFree: Boolean(pattern.isFree),
     downloadsCount: Number(pattern.downloadsCount) || 0,
     priceUsd: bPriceUsd,
     pricePkr: bPricePkr,
-    beginnerTier: pattern.beginnerTier || null,
-    advancedTier: pattern.advancedTier || null,
+    ...media,
     createdAt: pattern.createdAt,
   };
 }
@@ -118,10 +114,11 @@ async function getStudentLibrary(req, res) {
             ? "advanced"
             : "beginner");
 
+      const media = buildPatternResponseFields(pattern);
       const defaultTotalRows =
         activeTierKey === "advanced"
-          ? pattern.advancedTier?.totalRows || 22
-          : pattern.beginnerTier?.totalRows || 8;
+          ? media.advancedTier.totalRows || 22
+          : media.beginnerTier.totalRows || 16;
 
       const totalRows = unlockedEntry?.totalRows || defaultTotalRows;
       const completedRows = unlockedEntry?.completedRows || [];
@@ -139,8 +136,7 @@ async function getStudentLibrary(req, res) {
         yarnWeight: pattern.yarnWeight,
         estimatedTime: pattern.estimatedTime,
         isFree: pattern.isFree,
-        beginnerTier: pattern.beginnerTier,
-        advancedTier: pattern.advancedTier,
+        ...media,
         accessStatus,
         unlockedTier: activeTierKey,
         progress: {

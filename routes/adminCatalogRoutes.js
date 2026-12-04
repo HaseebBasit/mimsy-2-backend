@@ -3,6 +3,7 @@ const path = require("path");
 const express = require("express");
 const multer = require("multer");
 const {
+  uploadImageFile,
   uploadPdfFile,
   uploadVideoFile,
   getAdminCatalog,
@@ -46,6 +47,7 @@ const router = express.Router();
 
 router.use(protect, adminOnly);
 
+router.post("/upload-image", uploadMiddleware.single("image"), uploadImageFile);
 router.post("/upload-pdf", uploadMiddleware.single("pdf"), uploadPdfFile);
 router.post("/upload-video", videoUploadMiddleware.single("video"), uploadVideoFile);
 router.get("/", getAdminCatalog);

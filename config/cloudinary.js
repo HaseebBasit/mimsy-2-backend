@@ -158,9 +158,41 @@ async function uploadPdfToCloudinary(fileBuffer, originalName = "pattern.pdf") {
   };
 }
 
+/**
+ * Uploads an admin cover or gallery photo to Cloudinary `mimsy/covers`.
+ * Falls back cleanly to `/api/uploads/covers` when Cloudinary keys are unset.
+ */
+async function uploadCoverImageToCloudinary(
+  fileBuffer,
+  originalName = "cover.png"
+) {
+  if (!hasValidImageMagicBytes(fileBuffer)) {
+    throw new Error(
+      "Invalid image file. Please upload a valid PNG, JPEG, or WebP image."
+    );
+  }
+
+  if (!isCloudinaryConfigured()) {
+    return saveLocalFallback(fileBuffer, "covers", originalName, ".png");
+  }
+
+  const result = await uploadBufferToCloudinary(fileBuffer, {
+    folder: "mimsy/covers",
+    resource_type: "image",
+    use_filename: true,
+    unique_filename: true,
+  });
+
+  return {
+    url: result.secure_url,
+    publicId: result.public_id,
+  };
+}
+
 module.exports = {
   cloudinary,
   uploadMiddleware,
   uploadReceiptToCloudinary,
   uploadPdfToCloudinary,
+  uploadCoverImageToCloudinary,
 };

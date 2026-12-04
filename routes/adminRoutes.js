@@ -8,6 +8,8 @@ const {
   getAdminOverview,
   quickVerifyOrder,
 } = require("../controllers/adminController");
+const { uploadImageFile } = require("../controllers/adminCatalogController");
+const { uploadMiddleware } = require("../config/cloudinary");
 const { protect, adminOnly } = require("../middleware/authMiddleware");
 
 const router = express.Router();
@@ -23,6 +25,13 @@ router.post("/auth/login", loginAdmin);
 router.post("/auth/setup", requireAdminSetupFlag, setupAdmin);
 router.get("/auth/me", protect, adminOnly, getAdminMe);
 router.get("/overview", protect, adminOnly, getAdminOverview);
+router.post(
+  "/upload",
+  protect,
+  adminOnly,
+  uploadMiddleware.single("image"),
+  uploadImageFile
+);
 router.patch(
   "/orders/:orderId/quick-verify",
   protect,

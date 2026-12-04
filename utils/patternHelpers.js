@@ -1,0 +1,339 @@
+const { extractYoutubeId } = require("./youtubeHelper");
+
+/**
+ * Generates default row-by-row stitch checklist steps so InteractivePatternReader
+ * always displays meaningful steps even when the admin leaves custom rows blank.
+ */
+function generateDefaultPatternRows(
+  totalRows = 16,
+  projectTitle = "Crochet Pattern",
+  tier = "beginner"
+) {
+  const safeTotal = Math.max(4, Math.min(Number(totalRows) || 16, 60));
+  const isAdvanced = tier === "advanced";
+
+  const templates = isAdvanced
+    ? [
+        {
+          title: "Slip Knot & Foundation Chain",
+          instruction: `Make a slip knot leaving a 6-inch yarn tail and chain the foundation base for ${projectTitle} with firm, even tension.`,
+          stitchCount: "Base ch",
+        },
+        {
+          title: "Structured Base Row",
+          instruction:
+            "Work 1 sc into 2nd ch from hook and across; work 3 sc into corner stitch to turn cleanly.",
+          stitchCount: "28 sts",
+        },
+        {
+          title: "Back-Loop Ribbed Ridge",
+          instruction:
+            "Ch 1, turn. Work sc in back loop only (BLO) across row to establish clean architectural edge.",
+          stitchCount: "28 sts",
+        },
+        {
+          title: "Textured Stitch Panel",
+          instruction:
+            "Work alternating front-post and back-post stitches (or herringbone sc) across the main body panel.",
+          stitchCount: "28 sts",
+        },
+        {
+          title: "Gusset / Fold Shaping",
+          instruction:
+            "Work 2 invisible decreases at outer corners and place stitch markers on pivot corners.",
+          stitchCount: "26 sts",
+        },
+        {
+          title: "Inner Compartment / Accent Seam",
+          instruction:
+            "Attach contrast yarn or fold panel inward; crochet slip-stitch join smoothly through both layers.",
+          stitchCount: "26 sts",
+        },
+        {
+          title: "Closure Loop & Hardware Tab",
+          instruction:
+            "Center closure placement, chain button/snap loop, and anchor securely with 2 sc across base.",
+          stitchCount: "18 sts",
+        },
+        {
+          title: "Reinforced Edging & Finishing",
+          instruction:
+            "Work crab stitch (reverse sc) or tight slip-stitch border around outer rim, fasten off, and weave in ends.",
+          stitchCount: "Border",
+        },
+      ]
+    : [
+        {
+          title: "Slip Knot & Foundation Chain",
+          instruction: `Tie a comfortable slip knot and create your starting foundation chain for ${projectTitle}.`,
+          stitchCount: "Base ch",
+        },
+        {
+          title: "First Single Crochet Row",
+          instruction:
+            "Insert hook into 2nd ch from hook and work 1 single crochet (sc) into each stitch across. Ch 1 and turn.",
+          stitchCount: "18 sts",
+        },
+        {
+          title: "Turning & Tension Check",
+          instruction:
+            "Work 1 sc into each stitch across row 3. Keep hook movements relaxed so edges stay straight.",
+          stitchCount: "18 sts",
+        },
+        {
+          title: "Main Body Progress",
+          instruction:
+            "Continue working 1 sc in every stitch across the row; count stitches at the end before chaining 1.",
+          stitchCount: "18 sts",
+        },
+        {
+          title: "Pocket / Shaping Section",
+          instruction:
+            "Fold bottom edge up or place stitch markers at side edges to guide your seam alignment.",
+          stitchCount: "18 sts",
+        },
+        {
+          title: "Seam Join & Flap Start",
+          instruction:
+            "Join side seams cleanly using a yarn needle or simple slip stitches along both edges.",
+          stitchCount: "16 sts",
+        },
+        {
+          title: "Top Flap & Button Hole",
+          instruction:
+            "Work center stitches, chain 3 for button opening (if applicable), skip 2 stitches, and finish row.",
+          stitchCount: "14 sts",
+        },
+        {
+          title: "Fasten Off & Weave Ends",
+          instruction:
+            "Pull yarn tail through final loop, sew hardware/button neatly, and weave in all loose ends.",
+          stitchCount: "Finish",
+        },
+      ];
+
+  return Array.from({ length: safeTotal }, (_, index) => {
+    const rowNumber = index + 1;
+    const templateIndex =
+      index === 0
+        ? 0
+        : index === safeTotal - 1
+          ? templates.length - 1
+          : 1 + ((index - 1) % (templates.length - 2));
+    const template = templates[templateIndex];
+
+    return {
+      rowNumber,
+      title: `Row ${rowNumber}: ${template.title}`,
+      instruction: template.instruction,
+      stitchCount: template.stitchCount,
+    };
+  });
+}
+
+/**
+ * Validates and normalizes incoming row checklist arrays from admin payloads or Mongo docs.
+ */
+function normalizePatternRows(
+  rawRows,
+  fallbackTotalRows = 16,
+  projectTitle = "Crochet Pattern",
+  tier = "beginner"
+) {
+  if (!Array.isArray(rawRows) || rawRows.length === 0) {
+    return generateDefaultPatternRows(fallbackTotalRows, projectTitle, tier);
+  }
+
+  const cleaned = rawRows
+    .map((row, idx) => {
+      const instruction = String(row?.instruction || "").trim();
+      const title = String(row?.title || "").trim();
+      if (!instruction && !title) return null;
+      const parsedNum = Number(row?.rowNumber);
+      return {
+        rowNumber: Number.isFinite(parsedNum) && parsedNum > 0 ? parsedNum : idx + 1,
+        title: title || `Row ${idx + 1}`,
+        instruction:
+          instruction ||
+          title ||
+          `Work Row ${idx + 1} evenly across with consistent stitch tension.`,
+        stitchCount: String(row?.stitchCount || "").trim(),
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.rowNumber - b.rowNumber)
+    .map((row, idx) => ({
+      rowNumber: idx + 1,
+      title: row.title || `Row ${idx + 1}`,
+      instruction: row.instruction,
+      stitchCount: row.stitchCount || "",
+    }));
+
+  if (cleaned.length === 0) {
+    return generateDefaultPatternRows(fallbackTotalRows, projectTitle, tier);
+  }
+
+  return cleaned;
+}
+
+/**
+ * Resolves a tier's video URL + extracted YouTube ID without stripping non-YouTube MP4 links.
+ */
+function resolveTierVideo(videoUrlInput, tierObj) {
+  const candidate = String(
+    videoUrlInput ??
+      tierObj?.youtubeUrl ??
+      (tierObj?.youtubeId
+        ? `https://www.youtube.com/watch?v=${tierObj.youtubeId}`
+        : "") ??
+      ""
+  ).trim();
+
+  const youtubeId = extractYoutubeId(candidate);
+  const videoUrl =
+    youtubeId && !/^https?:\/\//i.test(candidate)
+      ? `https://www.youtube.com/watch?v=${youtubeId}`
+      : candidate;
+
+  return {
+    videoUrl,
+    youtubeId,
+    youtubeUrl: videoUrl,
+  };
+}
+
+function cleanImageList(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  return Array.from(
+    new Set(
+      rawList
+        .map((url) => String(url || "").trim())
+        .filter(Boolean)
+    )
+  );
+}
+
+/**
+ * Produces consistent normalized media, video, PDF, and row fields for any Pattern document.
+ * Reused across admin, public storefront, student library, and dashboard endpoints.
+ */
+function buildPatternResponseFields(pattern) {
+  const coverImage = String(
+    pattern.coverImage || pattern.thumbnailUrl || ""
+  ).trim();
+  const galleryImages = cleanImageList(pattern.galleryImages);
+
+  const begVideo = resolveTierVideo(
+    pattern.beginnerVideoUrl || pattern.videoUrl,
+    pattern.beginnerTier
+  );
+  const advVideo = resolveTierVideo(
+    pattern.advancedVideoUrl,
+    pattern.advancedTier
+  );
+
+  const beginnerPdfUrl = String(
+    pattern.beginnerPdfUrl || pattern.beginnerTier?.pdfUrl || ""
+  ).trim();
+  const advancedPdfUrl = String(
+    pattern.advancedPdfUrl || pattern.advancedTier?.pdfUrl || ""
+  ).trim();
+
+  const begTotalRows = Math.max(
+    1,
+    Number(pattern.beginnerTier?.totalRows) ||
+      (Array.isArray(pattern.beginnerRows) && pattern.beginnerRows.length) ||
+      (Array.isArray(pattern.beginnerTier?.steps) &&
+        pattern.beginnerTier.steps.length) ||
+      16
+  );
+  const advTotalRows = Math.max(
+    1,
+    Number(pattern.advancedTier?.totalRows) ||
+      (Array.isArray(pattern.advancedRows) && pattern.advancedRows.length) ||
+      (Array.isArray(pattern.advancedTier?.steps) &&
+        pattern.advancedTier.steps.length) ||
+      22
+  );
+
+  const rawBeginnerRows =
+    Array.isArray(pattern.beginnerRows) && pattern.beginnerRows.length > 0
+      ? pattern.beginnerRows
+      : pattern.beginnerTier?.steps;
+  const rawAdvancedRows =
+    Array.isArray(pattern.advancedRows) && pattern.advancedRows.length > 0
+      ? pattern.advancedRows
+      : pattern.advancedTier?.steps;
+
+  const beginnerRows = normalizePatternRows(
+    rawBeginnerRows,
+    begTotalRows,
+    pattern.title,
+    "beginner"
+  );
+  const advancedRows = normalizePatternRows(
+    rawAdvancedRows,
+    advTotalRows,
+    pattern.title,
+    "advanced"
+  );
+
+  const beginnerTier = {
+    priceUSD: pattern.isFree ? 0 : Number(pattern.beginnerTier?.priceUSD) || 0,
+    pricePKR: pattern.isFree ? 0 : Number(pattern.beginnerTier?.pricePKR) || 0,
+    pdfUrl: beginnerPdfUrl,
+    pdfPublicId: pattern.beginnerTier?.pdfPublicId || "",
+    pdfFileName: pattern.beginnerTier?.pdfFileName || "",
+    youtubeId: begVideo.youtubeId,
+    youtubeUrl: begVideo.youtubeUrl,
+    totalRows: beginnerRows.length || begTotalRows,
+    steps: beginnerRows,
+  };
+
+  const advancedTier = {
+    priceUSD: pattern.isFree
+      ? 0
+      : Number(pattern.advancedTier?.priceUSD) ||
+        Number(pattern.beginnerTier?.priceUSD) ||
+        0,
+    pricePKR: pattern.isFree
+      ? 0
+      : Number(pattern.advancedTier?.pricePKR) ||
+        Number(pattern.beginnerTier?.pricePKR) ||
+        0,
+    pdfUrl: advancedPdfUrl,
+    pdfPublicId: pattern.advancedTier?.pdfPublicId || "",
+    pdfFileName: pattern.advancedTier?.pdfFileName || "",
+    youtubeId: advVideo.youtubeId,
+    youtubeUrl: advVideo.youtubeUrl,
+    totalRows: advancedRows.length || advTotalRows,
+    steps: advancedRows,
+  };
+
+  const topLevelVideoUrl = String(
+    pattern.videoUrl || begVideo.videoUrl || advVideo.videoUrl || ""
+  ).trim();
+
+  return {
+    coverImage,
+    thumbnailUrl: coverImage,
+    galleryImages,
+    beginnerVideoUrl: begVideo.videoUrl,
+    advancedVideoUrl: advVideo.videoUrl,
+    videoUrl: topLevelVideoUrl,
+    beginnerPdfUrl,
+    advancedPdfUrl,
+    beginnerRows,
+    advancedRows,
+    beginnerTier,
+    advancedTier,
+  };
+}
+
+module.exports = {
+  generateDefaultPatternRows,
+  normalizePatternRows,
+  resolveTierVideo,
+  cleanImageList,
+  buildPatternResponseFields,
+};

@@ -116,6 +116,31 @@ const uploadLimiter = rateLimit({
   },
 });
 
+// Public access for catalog cover & gallery image fallbacks (safe path-validated read-only)
+app.get("/api/uploads/covers/:filename", (req, res) => {
+  try {
+    const safeFileName = path.basename(String(req.params.filename || ""));
+    if (!safeFileName || safeFileName !== req.params.filename) {
+      return res.status(400).json({ message: "Invalid filename." });
+    }
+
+    const baseDir = path.resolve(__dirname, "uploads", "covers");
+    const fullPath = path.resolve(baseDir, safeFileName);
+    if (!fullPath.startsWith(`${baseDir}${path.sep}`)) {
+      return res.status(400).json({ message: "Invalid file path." });
+    }
+
+    if (!fs.existsSync(fullPath)) {
+      return res.status(404).json({ message: "Image not found." });
+    }
+
+    return res.sendFile(fullPath);
+  } catch (error) {
+    console.error("Cover upload read error:", error);
+    return res.status(500).json({ message: "Could not read cover image." });
+  }
+});
+
 // Authenticated access for local upload fallback files (never exposed publicly)
 app.get("/api/uploads/:subfolder/:filename", protect, async (req, res) => {
   try {
