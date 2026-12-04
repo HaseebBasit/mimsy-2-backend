@@ -46,14 +46,15 @@ const configuredFrontendUrls = String(process.env.FRONTEND_URL || "")
   .map((url) => url.trim().replace(/\/+$/, ""))
   .filter(Boolean);
 
-const devOrigins =
-  process.env.NODE_ENV === "production"
-    ? []
-    : ["http://127.0.0.1:3000"];
+const isProductionEnv =
+  process.env.NODE_ENV === "production" || process.env.RENDER === "true";
+
+const devOrigins = isProductionEnv
+  ? []
+  : ["http://localhost:3000", "http://127.0.0.1:3000"];
 
 const exactAllowedOrigins = new Set([
   "https://mimsy-sable.vercel.app",
-  "http://localhost:3000",
   ...devOrigins,
   ...configuredFrontendUrls,
 ]);

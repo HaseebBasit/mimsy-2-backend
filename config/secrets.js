@@ -11,7 +11,8 @@ function getEnvAdminAccessKey() {
 }
 
 function validateRequiredSecurityEnv() {
-  const isProd = process.env.NODE_ENV === "production";
+  const isProd =
+    process.env.NODE_ENV === "production" || process.env.RENDER === "true";
   if (!String(process.env.JWT_SECRET || "").trim()) {
     throw new Error("FATAL: JWT_SECRET must be set before starting the server.");
   }
