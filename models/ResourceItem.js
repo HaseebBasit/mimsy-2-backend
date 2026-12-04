@@ -31,6 +31,8 @@ const resourceItemSchema = new mongoose.Schema(
     summary: { type: String, default: "" },
     pdfUrl: { type: String, default: "" },
     youtubeId: { type: String, default: "" },
+    downloadCount: { type: Number, default: 0 },
+    enrolledCount: { type: Number, default: 0 },
     timestamps: {
       type: [timestampSchema],
       default: [],

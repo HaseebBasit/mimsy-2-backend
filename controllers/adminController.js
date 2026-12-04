@@ -5,6 +5,9 @@ const Course = require("../models/Course");
 const LiveBooking = require("../models/LiveBooking");
 const InstructorSettings = require("../models/InstructorSettings");
 const StitchQuestion = require("../models/StitchQuestion");
+const {
+  incrementApprovedOrderCatalogCounters,
+} = require("../utils/patternHelpers");
 
 async function unlockOrderOnStudentAccount(order) {
   const student = await User.findById(order.userId);
@@ -301,6 +304,7 @@ async function quickVerifyOrder(req, res) {
 
     const order = await Order.findById(orderId);
     if (order) {
+      const wasAlreadyApproved = order.status === "approved";
       order.status = action === "approve" ? "approved" : "rejected";
       if (typeof adminNote === "string") {
         order.adminNote = adminNote.trim();
@@ -309,6 +313,7 @@ async function quickVerifyOrder(req, res) {
 
       if (action === "approve") {
         await unlockOrderOnStudentAccount(order);
+        await incrementApprovedOrderCatalogCounters(order, wasAlreadyApproved);
       }
 
       return res.json({

@@ -225,6 +225,98 @@ async function getPublicResources(_req, res) {
   }
 }
 
+/**
+ * POST /api/resources/public/:id/track-download
+ * Atomically increments downloadCount on ResourceItem, free Pattern, or free Course.
+ */
+async function trackPublicResourceDownload(req, res) {
+  try {
+    const rawId = String(req.params.id || "").trim();
+    if (!rawId) {
+      return res.status(400).json({ message: "Resource identifier is required." });
+    }
+
+    if (rawId.startsWith("pattern-")) {
+      const patternId = rawId.replace(/^pattern-/, "");
+      const query = mongoose.Types.ObjectId.isValid(patternId)
+        ? { _id: patternId }
+        : { slug: patternId };
+      const updated = await Pattern.findOneAndUpdate(
+        query,
+        { $inc: { downloadCount: 1, downloadsCount: 1 } },
+        { new: true }
+      ).select("downloadCount downloadsCount");
+      if (!updated) {
+        return res.status(404).json({ message: "Pattern resource not found." });
+      }
+      return res.json({
+        id: rawId,
+        downloadCount: Math.max(
+          Number(updated.downloadCount) || 0,
+          Number(updated.downloadsCount) || 0
+        ),
+      });
+    }
+
+    if (rawId.startsWith("course-")) {
+      const courseId = rawId.replace(/^course-/, "");
+      const query = mongoose.Types.ObjectId.isValid(courseId)
+        ? { _id: courseId }
+        : { slug: courseId };
+      const updated = await Course.findOneAndUpdate(
+        query,
+        { $inc: { downloadCount: 1 } },
+        { new: true }
+      ).select("downloadCount");
+      if (!updated) {
+        return res.status(404).json({ message: "Course resource not found." });
+      }
+      return res.json({
+        id: rawId,
+        downloadCount: Number(updated.downloadCount) || 0,
+      });
+    }
+
+    const resourceQuery = mongoose.Types.ObjectId.isValid(rawId)
+      ? { _id: rawId }
+      : { slug: rawId };
+    const updatedResource = await ResourceItem.findOneAndUpdate(
+      resourceQuery,
+      { $inc: { downloadCount: 1 } },
+      { new: true }
+    ).select("downloadCount");
+
+    if (updatedResource) {
+      return res.json({
+        id: rawId,
+        downloadCount: Number(updatedResource.downloadCount) || 0,
+      });
+    }
+
+    const fallbackPattern = await Pattern.findOneAndUpdate(
+      { slug: rawId },
+      { $inc: { downloadCount: 1, downloadsCount: 1 } },
+      { new: true }
+    ).select("downloadCount downloadsCount");
+
+    if (!fallbackPattern) {
+      return res.status(404).json({ message: "Resource not found." });
+    }
+
+    return res.json({
+      id: rawId,
+      downloadCount: Math.max(
+        Number(fallbackPattern.downloadCount) || 0,
+        Number(fallbackPattern.downloadsCount) || 0
+      ),
+    });
+  } catch (error) {
+    return res.status(500).json({
+      message: "Could not track resource download.",
+    });
+  }
+}
+
 async function getStudentLibrary(req, res) {
   try {
     const items = await ResourceItem.find({}).sort({ type: -1, createdAt: 1 });
@@ -339,6 +431,7 @@ async function saveStitchNote(req, res) {
 
 module.exports = {
   getPublicResources,
+  trackPublicResourceDownload,
   getStudentLibrary,
   toggleResourceBookmark,
   saveStitchNote,

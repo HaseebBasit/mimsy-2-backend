@@ -1,4 +1,6 @@
 const { extractYoutubeId } = require("./youtubeHelper");
+const Pattern = require("../models/Pattern");
+const Course = require("../models/Course");
 
 /**
  * Generates default row-by-row stitch checklist steps so InteractivePatternReader
@@ -397,6 +399,31 @@ function unlockPatternForStudent(user, pattern, chosenTier = "beginner") {
   return newEntry;
 }
 
+/**
+ * Atomically increments enrolledCount and downloadCount on the catalog item when
+ * an order transitions into the 'approved' state (safe against re-approval).
+ */
+async function incrementApprovedOrderCatalogCounters(
+  order,
+  wasAlreadyApproved = false
+) {
+  if (!order || wasAlreadyApproved) return;
+
+  if (order.itemType === "pattern" && order.itemId) {
+    await Pattern.findOneAndUpdate(
+      { slug: order.itemId },
+      { $inc: { enrolledCount: 1, downloadCount: 1, downloadsCount: 1 } }
+    );
+  } else if (order.itemType === "course") {
+    const query = order.courseId
+      ? { $or: [{ _id: order.courseId }, { slug: order.itemId }] }
+      : { slug: order.itemId };
+    await Course.findOneAndUpdate(query, {
+      $inc: { enrolledCount: 1, downloadCount: 1 },
+    });
+  }
+}
+
 module.exports = {
   generateDefaultPatternRows,
   normalizePatternRows,
@@ -405,4 +432,5 @@ module.exports = {
   buildPatternResponseFields,
   isPatternTierFree,
   unlockPatternForStudent,
+  incrementApprovedOrderCatalogCounters,
 };

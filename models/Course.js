@@ -46,6 +46,7 @@ const courseSchema = new mongoose.Schema(
     pricePKR: { type: Number, required: true },
     isPublished: { type: Boolean, default: true },
     enrolledCount: { type: Number, default: 0 },
+    downloadCount: { type: Number, default: 0 },
     previewYoutubeId: { type: String, default: "" },
     previewYoutubeUrl: { type: String, default: "" },
     pdfGuideUrl: { type: String, default: "" },

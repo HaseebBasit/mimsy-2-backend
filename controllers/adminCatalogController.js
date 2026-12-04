@@ -1,6 +1,7 @@
 const fs = require("fs");
 const Pattern = require("../models/Pattern");
 const Course = require("../models/Course");
+const Order = require("../models/Order");
 const {
   uploadPdfToCloudinary,
   uploadCoverImageToCloudinary,
@@ -25,8 +26,18 @@ function slugifyTitle(title) {
   );
 }
 
-function formatPatternItem(p) {
+function formatPatternItem(p, approvedOrders = 0) {
   const media = buildPatternResponseFields(p);
+  const downloadCount = Math.max(
+    Number(p.downloadCount) || 0,
+    Number(p.downloadsCount) || 0
+  );
+  const enrolledCount = Math.max(
+    Number(p.enrolledCount) || 0,
+    Number(approvedOrders) || 0
+  );
+  const totalActivityCount = Math.max(downloadCount, enrolledCount);
+
   return {
     id: String(p._id),
     kind: "pattern",
@@ -39,7 +50,10 @@ function formatPatternItem(p) {
     level: p.isFree ? "Free Resource" : "Dual-Tier Pattern",
     isFree: Boolean(p.isFree),
     isPublished: p.isPublished !== false,
-    metricsCount: Number(p.downloadsCount) || 0,
+    downloadCount,
+    enrolledCount,
+    totalActivityCount,
+    metricsCount: totalActivityCount,
     ...media,
     priceUSD: media.beginnerTier.priceUSD,
     pricePKR: media.beginnerTier.pricePKR,
@@ -47,7 +61,14 @@ function formatPatternItem(p) {
   };
 }
 
-function formatCourseItem(c) {
+function formatCourseItem(c, approvedOrders = 0) {
+  const downloadCount = Number(c.downloadCount) || 0;
+  const enrolledCount = Math.max(
+    Number(c.enrolledCount) || 0,
+    Number(approvedOrders) || 0
+  );
+  const totalActivityCount = Math.max(downloadCount, enrolledCount);
+
   return {
     id: String(c._id),
     kind: "course",
@@ -68,7 +89,10 @@ function formatCourseItem(c) {
     advancedRows: [],
     isFree: Number(c.priceUSD) === 0,
     isPublished: c.isPublished !== false,
-    metricsCount: Number(c.enrolledCount) || 0,
+    downloadCount,
+    enrolledCount,
+    totalActivityCount,
+    metricsCount: totalActivityCount,
     beginnerTier: {
       priceUSD: Number(c.priceUSD) || 0,
       pricePKR: Number(c.pricePKR) || 0,
@@ -198,14 +222,33 @@ async function uploadVideoFile(req, res) {
 
 async function getAdminCatalog(_req, res) {
   try {
-    const [patterns, courses] = await Promise.all([
+    const [patterns, courses, approvedOrderGroups] = await Promise.all([
       Pattern.find({}).sort({ createdAt: -1 }),
       Course.find({}).sort({ createdAt: -1 }),
+      Order.aggregate([
+        { $match: { status: "approved" } },
+        {
+          $group: {
+            _id: { itemType: "$itemType", itemId: "$itemId" },
+            count: { $sum: 1 },
+          },
+        },
+      ]),
     ]);
 
+    const approvedCountMap = new Map();
+    for (const group of approvedOrderGroups) {
+      const key = `${group._id?.itemType || ""}:${group._id?.itemId || ""}`;
+      approvedCountMap.set(key, Number(group.count) || 0);
+    }
+
     const items = [
-      ...patterns.map(formatPatternItem),
-      ...courses.map(formatCourseItem),
+      ...patterns.map((p) =>
+        formatPatternItem(p, approvedCountMap.get(`pattern:${p.slug}`) || 0)
+      ),
+      ...courses.map((c) =>
+        formatCourseItem(c, approvedCountMap.get(`course:${c.slug}`) || 0)
+      ),
     ].sort(
       (a, b) =>
         new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()

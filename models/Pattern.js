@@ -46,6 +46,8 @@ const patternSchema = new mongoose.Schema(
     isFree: { type: Boolean, default: false },
     isPublished: { type: Boolean, default: true },
     downloadsCount: { type: Number, default: 0 },
+    downloadCount: { type: Number, default: 0 },
+    enrolledCount: { type: Number, default: 0 },
     beginnerTier: { type: tierDetailsSchema, default: undefined },
     advancedTier: { type: tierDetailsSchema, default: undefined },
   },

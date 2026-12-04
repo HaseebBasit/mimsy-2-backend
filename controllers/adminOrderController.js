@@ -3,6 +3,9 @@ const LiveBooking = require("../models/LiveBooking");
 const InstructorSettings = require("../models/InstructorSettings");
 const { unlockOrderOnStudentAccount } = require("./adminController");
 const { normalizePaymentMethod } = require("../utils/paymentMethod");
+const {
+  incrementApprovedOrderCatalogCounters,
+} = require("../utils/patternHelpers");
 
 function formatPaymentMethod(method) {
   return normalizePaymentMethod(method);
@@ -151,6 +154,7 @@ async function verifyAdminOrder(req, res) {
 
     const order = await Order.findById(id).populate("userId", "name email");
     if (order) {
+      const wasAlreadyApproved = order.status === "approved";
       order.status = action === "approve" ? "approved" : "rejected";
       if (typeof adminNote === "string") {
         order.adminNote = adminNote.trim();
@@ -159,6 +163,7 @@ async function verifyAdminOrder(req, res) {
 
       if (action === "approve") {
         await unlockOrderOnStudentAccount(order);
+        await incrementApprovedOrderCatalogCounters(order, wasAlreadyApproved);
       }
 
       const ledger = await buildUnifiedLedgerRecords({ range: "30d" });

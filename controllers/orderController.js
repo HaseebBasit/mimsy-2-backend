@@ -9,6 +9,9 @@ const {
   isStripePaymentMethod,
   normalizePaymentMethod,
 } = require("../utils/paymentMethod");
+const {
+  incrementApprovedOrderCatalogCounters,
+} = require("../utils/patternHelpers");
 
 const ALLOWED_ITEM_TYPES = new Set(["pattern", "course", "live_session"]);
 
@@ -266,9 +269,11 @@ async function approveOrder(req, res) {
       return res.status(404).json({ message: "Student account not found." });
     }
 
+    const wasAlreadyApproved = order.status === "approved";
     order.status = "approved";
     await order.save();
     await unlockOrderForUser(student, order);
+    await incrementApprovedOrderCatalogCounters(order, wasAlreadyApproved);
 
     return res.json({ message: "Order approved and unlocked.", order });
   } catch (error) {

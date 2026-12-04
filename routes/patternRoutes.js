@@ -2,6 +2,7 @@ const express = require("express");
 const {
   getPublicPatterns,
   getPublicPatternBySlug,
+  trackPublicPatternDownload,
   getStudentLibrary,
   claimFreePattern,
   submitPatternPurchaseReceipt,
@@ -14,6 +15,7 @@ const router = express.Router();
 
 router.get("/public", getPublicPatterns);
 router.get("/public/:slug", getPublicPatternBySlug);
+router.post("/public/:slug/track-download", trackPublicPatternDownload);
 router.get("/student-library", protect, getStudentLibrary);
 router.post("/:slug/claim-free", protect, claimFreePattern);
 router.post("/:slug/purchase-receipt", protect, submitPatternPurchaseReceipt);

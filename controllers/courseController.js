@@ -6,6 +6,9 @@ const {
   isStripePaymentMethod,
   normalizePaymentMethod,
 } = require("../utils/paymentMethod");
+const {
+  incrementApprovedOrderCatalogCounters,
+} = require("../utils/patternHelpers");
 
 function buildEffectiveCourseModules(course) {
   if (Array.isArray(course.modules) && course.modules.length > 0) {
@@ -355,9 +358,11 @@ async function verifyCourseOrder(req, res) {
       return res.status(404).json({ message: "Student account not found." });
     }
 
+    const wasAlreadyApproved = order.status === "approved";
     order.status = "approved";
     order.adminNote = adminNote;
     await order.save();
+    await incrementApprovedOrderCatalogCounters(order, wasAlreadyApproved);
 
     const course =
       (order.courseId && (await Course.findById(order.courseId))) ||

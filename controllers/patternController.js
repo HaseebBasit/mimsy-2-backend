@@ -9,6 +9,7 @@ const {
   buildPatternResponseFields,
   isPatternTierFree,
   unlockPatternForStudent,
+  incrementApprovedOrderCatalogCounters,
 } = require("../utils/patternHelpers");
 
 function serializePublicPattern(pattern) {
@@ -76,6 +77,40 @@ async function getPublicPatternBySlug(req, res) {
   } catch (error) {
     return res.status(500).json({
       message: "Failed to load pattern details.",
+    });
+  }
+}
+
+/**
+ * POST /api/patterns/public/:slug/track-download
+ * Atomically increments downloadCount and downloadsCount when a visitor downloads a PDF.
+ */
+async function trackPublicPatternDownload(req, res) {
+  try {
+    const updated = await Pattern.findOneAndUpdate(
+      { slug: req.params.slug, isPublished: { $ne: false } },
+      { $inc: { downloadCount: 1, downloadsCount: 1 } },
+      { new: true }
+    ).select("slug downloadCount downloadsCount enrolledCount");
+
+    if (!updated) {
+      return res.status(404).json({ message: "Pattern not found." });
+    }
+
+    const downloadCount = Math.max(
+      Number(updated.downloadCount) || 0,
+      Number(updated.downloadsCount) || 0
+    );
+
+    return res.json({
+      slug: updated.slug,
+      downloadCount,
+      downloadsCount: downloadCount,
+      enrolledCount: Number(updated.enrolledCount) || 0,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      message: "Could not track pattern download.",
     });
   }
 }
@@ -194,25 +229,25 @@ async function claimFreePatternInternal(user, pattern, requestedTier = "beginner
     status: "approved",
   });
 
-  if (!existingOrder) {
-    await Order.create({
-      userId: user._id,
-      itemType: "pattern",
-      itemId: pattern.slug,
-      itemTitle: pattern.title,
-      tier: newEntry.tier,
-      amountUSD: 0,
-      amountPKR: 0,
-      paymentMethod: "Free Access",
-      transactionId: `FREE-PAT-${Date.now()}`,
-      transactionRef: `FREE-PAT-${Date.now()}`,
-      receiptImageUrl: "",
-      status: "approved",
-    });
-  }
-
-  pattern.downloadsCount = (Number(pattern.downloadsCount) || 0) + 1;
-  await pattern.save();
+    if (!existingOrder) {
+      await Order.create({
+        userId: user._id,
+        itemType: "pattern",
+        itemId: pattern.slug,
+        itemTitle: pattern.title,
+        tier: newEntry.tier,
+        amountUSD: 0,
+        amountPKR: 0,
+        paymentMethod: "Free Access",
+        transactionId: `FREE-PAT-${Date.now()}`,
+        transactionRef: `FREE-PAT-${Date.now()}`,
+        receiptImageUrl: "",
+        status: "approved",
+      });
+      await Pattern.findByIdAndUpdate(pattern._id, {
+        $inc: { enrolledCount: 1 },
+      });
+    }
 
   const media = buildPatternResponseFields(pattern);
   return {
@@ -373,8 +408,11 @@ async function verifyPatternOrder(req, res) {
       return res.status(404).json({ message: "Student account not found." });
     }
 
+    const wasAlreadyApproved = order.status === "approved";
     order.status = "approved";
     await order.save();
+
+    await incrementApprovedOrderCatalogCounters(order, wasAlreadyApproved);
 
     const pattern = await Pattern.findOne({ slug: order.itemId });
     if (pattern) {
@@ -511,6 +549,7 @@ async function togglePatternRowProgress(req, res) {
 module.exports = {
   getPublicPatterns,
   getPublicPatternBySlug,
+  trackPublicPatternDownload,
   getStudentLibrary,
   claimFreePattern,
   submitPatternPurchaseReceipt,
