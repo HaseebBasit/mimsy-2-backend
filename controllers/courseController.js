@@ -66,7 +66,7 @@ async function getPublicCourses(_req, res) {
           priceUSD: Number(course.priceUSD) || 0,
           pricePKR: Number(course.pricePKR) || 0,
           totalLectures,
-          totalHours: Number(course.totalHours) || 1,
+          totalHours: Number(course.totalHours) || 0,
           pdfCount: Number(course.pdfCount) || (course.pdfGuideUrl ? 1 : 0),
           previewYoutubeId: course.previewYoutubeId || "",
           previewYoutubeUrl: course.previewYoutubeUrl || "",

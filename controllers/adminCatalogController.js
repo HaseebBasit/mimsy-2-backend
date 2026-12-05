@@ -75,7 +75,7 @@ function formatCourseItem(c, approvedOrders = 0) {
     title: c.title,
     slug: c.slug,
     category: c.category || "Masterclass Course",
-    hookSize: `${c.totalLectures || 12} lectures`,
+    hookSize: `${c.totalLectures || (c.modules || []).reduce((n, m) => n + (m.lectures?.length || 0), 0) || 1} lectures`,
     level: c.level || "Beginner to Intermediate",
     thumbnailUrl: c.thumbnailUrl || "",
     coverImage: c.thumbnailUrl || "",
@@ -101,7 +101,7 @@ function formatCourseItem(c, approvedOrders = 0) {
       pdfFileName: c.pdfFileName || "",
       youtubeId: c.previewYoutubeId || "",
       youtubeUrl: c.previewYoutubeUrl || "",
-      totalRows: Number(c.totalLectures) || 12,
+      totalRows: Number(c.totalLectures) || (c.modules || []).reduce((n, m) => n + (m.lectures?.length || 0), 0) || 1,
     },
     advancedTier: {
       priceUSD: Number(c.priceUSD) || 0,
@@ -111,7 +111,7 @@ function formatCourseItem(c, approvedOrders = 0) {
       pdfFileName: c.pdfFileName || "",
       youtubeId: c.previewYoutubeId || "",
       youtubeUrl: c.previewYoutubeUrl || "",
-      totalRows: Number(c.totalLectures) || 12,
+      totalRows: Number(c.totalLectures) || (c.modules || []).reduce((n, m) => n + (m.lectures?.length || 0), 0) || 1,
     },
     priceUSD: Number(c.priceUSD) || 0,
     pricePKR: Number(c.pricePKR) || 0,
@@ -422,8 +422,9 @@ async function createCatalogItem(req, res) {
         pdfGuideUrl: pdfUrl || beginnerPdfUrl || beginnerTier?.pdfUrl || "",
         pdfPublicId: req.body.pdfPublicId || beginnerTier?.pdfPublicId || "",
         pdfFileName: pdfFileName || beginnerTier?.pdfFileName || "",
-        totalLectures: 12,
-        totalHours: 6,
+        // Only what the admin entered; otherwise counted from real lessons.
+        totalLectures: Math.max(0, Math.min(500, Math.floor(Number(req.body.totalLectures) || 0))),
+        totalHours: Math.max(0, Math.min(500, Number(req.body.totalHours) || 0)),
         pdfCount:
           pdfUrl || beginnerPdfUrl || beginnerTier?.pdfUrl ? 1 : 0,
       });
