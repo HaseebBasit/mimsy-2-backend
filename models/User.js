@@ -154,6 +154,10 @@ const userSchema = new mongoose.Schema({
     ],
     default: [],
   },
+  passwordChangedAt: {
+    type: Date,
+    default: null,
+  },
   createdAt: {
     type: Date,
     default: Date.now,

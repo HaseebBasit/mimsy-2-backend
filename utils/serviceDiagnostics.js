@@ -187,7 +187,7 @@ async function runServiceDiagnostics() {
 
   // 4. Admin & JWT Auth Check
   const adminEmail = (
-    process.env.ADMIN_EMAIL || "admin@mimsy.crafts.com"
+    process.env.ADMIN_EMAIL || ""
   )
     .toLowerCase()
     .trim();

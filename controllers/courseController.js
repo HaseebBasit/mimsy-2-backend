@@ -1,3 +1,4 @@
+const { isTrustedReceiptUrl } = require("../utils/receipts");
 const Course = require("../models/Course");
 const Order = require("../models/Order");
 const StitchQuestion = require("../models/StitchQuestion");
@@ -278,10 +279,16 @@ async function submitPurchaseReceipt(req, res) {
       return claimFreeCourse(req, res);
     }
 
-    if (!transactionId || !String(transactionId).trim() || !receiptImageUrl) {
+    if (!transactionId || !String(transactionId).trim().slice(0, 64) || !receiptImageUrl) {
       return res.status(400).json({
         message:
           "Transaction ID / Reference Number and payment receipt screenshot are required.",
+      });
+    }
+
+    if (!isTrustedReceiptUrl(receiptImageUrl)) {
+      return res.status(400).json({
+        message: "Please upload your payment receipt screenshot again.",
       });
     }
 
@@ -304,8 +311,8 @@ async function submitPurchaseReceipt(req, res) {
       amountUSD: course.priceUSD,
       amountPKR: course.pricePKR,
       paymentMethod: normalizedMethod,
-      transactionId: String(transactionId).trim(),
-      transactionRef: String(transactionId).trim(),
+      transactionId: String(transactionId).trim().slice(0, 64),
+      transactionRef: String(transactionId).trim().slice(0, 64),
       receiptImageUrl: receiptImageUrl || "",
       status: "pending",
     });

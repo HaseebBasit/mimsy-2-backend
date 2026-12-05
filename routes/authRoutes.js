@@ -2,6 +2,8 @@ const express = require("express");
 const {
   sendSignupOtp,
   verifySignupOtp,
+  requestPasswordReset,
+  resetPassword,
   login,
   getMe,
 } = require("../controllers/authController");
@@ -18,6 +20,8 @@ router.post("/register", (_req, res) =>
   })
 );
 router.post("/login", login);
+router.post("/password/forgot", requestPasswordReset);
+router.post("/password/reset", resetPassword);
 router.get("/me", protect, getMe);
 
 module.exports = router;

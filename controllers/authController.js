@@ -3,10 +3,13 @@ const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const User = require("../models/User");
 const EmailOtp = require("../models/EmailOtp");
+const PasswordResetOtp = require("../models/PasswordResetOtp");
 const { sendVerificationOtpEmail } = require("../utils/sendOtpEmail");
 const { getJwtSecret } = require("../config/secrets");
 
-function signToken(userId) {
+const MIN_PASSWORD_LENGTH = 8;
+
+function signSessionToken(userId) {
   return jwt.sign({ id: userId }, getJwtSecret(), { expiresIn: "14d" });
 }
 
@@ -50,10 +53,10 @@ async function sendSignupOtp(req, res) {
         .json({ message: "Please enter a valid email address." });
     }
 
-    if (String(password).length < 6) {
-      return res
-        .status(400)
-        .json({ message: "Password must be at least 6 characters long." });
+    if (String(password).length < MIN_PASSWORD_LENGTH) {
+      return res.status(400).json({
+        message: `Password must be at least ${MIN_PASSWORD_LENGTH} characters long.`,
+      });
     }
 
     const existingUser = await User.findOne({ email: normalizedEmail });
@@ -168,7 +171,7 @@ async function verifySignupOtp(req, res) {
 
     await EmailOtp.deleteOne({ _id: otpRecord._id });
 
-    const token = signToken(user._id);
+    const token = signSessionToken(user._id);
     return res.status(201).json({
       token,
       user: formatUserResponse(user),
@@ -177,51 +180,6 @@ async function verifySignupOtp(req, res) {
     return res.status(500).json({
       message: "Could not verify email code.",
     });
-  }
-}
-
-async function register(req, res) {
-  try {
-    const { name, email, password, skillLevel, timezone } = req.body;
-
-    if (!name || !email || !password) {
-      return res
-        .status(400)
-        .json({ message: "Name, email, and password are required." });
-    }
-
-    const normalizedEmail = String(email).toLowerCase().trim();
-    const existing = await User.findOne({ email: normalizedEmail });
-    if (existing) {
-      return res
-        .status(409)
-        .json({ message: "An account with this email already exists." });
-    }
-
-    const passwordHash = await bcrypt.hash(String(password), 10);
-    const normalizedSkill = normalizeSkillLevel(skillLevel);
-
-    const user = await User.create({
-      name: String(name).trim(),
-      email: normalizedEmail,
-      passwordHash,
-      role: "student",
-      skillLevel: normalizedSkill,
-      timezone: timezone || "Asia/Karachi",
-      activeDays: 1,
-      unlockedPatterns: [],
-      enrolledCourses: [],
-    });
-
-    const token = signToken(user._id);
-    return res.status(201).json({
-      token,
-      user: formatUserResponse(user),
-    });
-  } catch (error) {
-    return res
-      .status(500)
-      .json({ message: "Could not register account." });
   }
 }
 
@@ -245,7 +203,7 @@ async function login(req, res) {
       return res.status(401).json({ message: "Invalid email or password." });
     }
 
-    const token = signToken(user._id);
+    const token = signSessionToken(user._id);
     return res.json({
       token,
       user: formatUserResponse(user),
@@ -263,11 +221,123 @@ async function getMe(req, res) {
   });
 }
 
+const GENERIC_RESET_MESSAGE =
+  "If an account exists for that email, a 6-digit reset code has been sent.";
+
+/**
+ * POST /api/auth/password/forgot
+ * Emails a 6-digit reset code. Always answers with the same message so the
+ * endpoint cannot be used to discover which emails have accounts.
+ */
+async function requestPasswordReset(req, res) {
+  try {
+    const normalizedEmail = String(req.body?.email || "").toLowerCase().trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      return res
+        .status(400)
+        .json({ message: "Please enter a valid email address." });
+    }
+
+    const user = await User.findOne({ email: normalizedEmail });
+    if (!user || user.role !== "student") {
+      return res.json({ success: true, message: GENERIC_RESET_MESSAGE });
+    }
+
+    const otpCode = String(crypto.randomInt(100000, 1000000));
+    await PasswordResetOtp.findOneAndUpdate(
+      { email: normalizedEmail },
+      {
+        email: normalizedEmail,
+        otpHash: await bcrypt.hash(otpCode, 10),
+        attempts: 0,
+        expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+      },
+      { upsert: true, new: true }
+    );
+
+    await sendVerificationOtpEmail({
+      toEmail: normalizedEmail,
+      studentName: user.name,
+      otpCode,
+      purpose: "password_reset",
+    });
+
+    return res.json({ success: true, message: GENERIC_RESET_MESSAGE });
+  } catch (error) {
+    console.error("Password reset request failed:", error?.message || error);
+    return res.status(500).json({
+      message: "Could not send a reset code right now. Please try again shortly.",
+    });
+  }
+}
+
+/**
+ * POST /api/auth/password/reset
+ * Verifies the emailed code and sets a new password. Revokes older sessions.
+ */
+async function resetPassword(req, res) {
+  try {
+    const normalizedEmail = String(req.body?.email || "").toLowerCase().trim();
+    const cleanOtp = String(req.body?.otp || "").trim();
+    const newPassword = String(req.body?.newPassword || "");
+
+    if (!normalizedEmail || !/^\d{6}$/.test(cleanOtp)) {
+      return res.status(400).json({
+        message: "Please provide your email and the 6-digit reset code.",
+      });
+    }
+    if (newPassword.length < MIN_PASSWORD_LENGTH) {
+      return res.status(400).json({
+        message: `New password must be at least ${MIN_PASSWORD_LENGTH} characters long.`,
+      });
+    }
+
+    const invalidMessage = "Invalid or expired reset code. Please request a new one.";
+    const record = await PasswordResetOtp.findOne({ email: normalizedEmail });
+    if (!record || record.expiresAt.getTime() <= Date.now()) {
+      if (record) await PasswordResetOtp.deleteOne({ _id: record._id });
+      return res.status(400).json({ message: invalidMessage });
+    }
+    if ((record.attempts || 0) >= 5) {
+      return res.status(429).json({
+        message: "Too many incorrect codes. Please request a new reset code.",
+      });
+    }
+
+    const isMatch = await bcrypt.compare(cleanOtp, record.otpHash);
+    if (!isMatch) {
+      record.attempts = (record.attempts || 0) + 1;
+      await record.save();
+      return res.status(400).json({ message: invalidMessage });
+    }
+
+    const user = await User.findOne({ email: normalizedEmail });
+    await PasswordResetOtp.deleteOne({ _id: record._id });
+    if (!user || user.role !== "student") {
+      return res.status(400).json({ message: invalidMessage });
+    }
+
+    user.passwordHash = await bcrypt.hash(newPassword, 10);
+    user.passwordChangedAt = new Date();
+    await user.save();
+
+    return res.json({
+      token: signSessionToken(user._id),
+      user: formatUserResponse(user),
+    });
+  } catch (error) {
+    console.error("Password reset failed:", error?.message || error);
+    return res.status(500).json({ message: "Could not reset password." });
+  }
+}
+
 module.exports = {
   sendSignupOtp,
   verifySignupOtp,
-  register,
+  requestPasswordReset,
+  resetPassword,
   login,
   getMe,
   formatUserResponse,
+  signSessionToken,
 };

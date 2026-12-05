@@ -1,3 +1,4 @@
+const { isTrustedReceiptUrl } = require("../utils/receipts");
 const Pattern = require("../models/Pattern");
 const Order = require("../models/Order");
 const User = require("../models/User");
@@ -350,10 +351,16 @@ async function submitPatternPurchaseReceipt(req, res) {
       });
     }
 
-    if (!transactionId || !String(transactionId).trim() || !receiptImageUrl) {
+    if (!transactionId || !String(transactionId).trim().slice(0, 64) || !receiptImageUrl) {
       return res.status(400).json({
         message:
           "Transaction ID / Reference Number and payment receipt screenshot are required.",
+      });
+    }
+
+    if (!isTrustedReceiptUrl(receiptImageUrl)) {
+      return res.status(400).json({
+        message: "Please upload your payment receipt screenshot again.",
       });
     }
 
@@ -380,8 +387,8 @@ async function submitPatternPurchaseReceipt(req, res) {
       amountUSD: tierDetails?.priceUSD || 8,
       amountPKR: tierDetails?.pricePKR || 2200,
       paymentMethod: normalizedMethod,
-      transactionId: String(transactionId).trim(),
-      transactionRef: String(transactionId).trim(),
+      transactionId: String(transactionId).trim().slice(0, 64),
+      transactionRef: String(transactionId).trim().slice(0, 64),
       receiptImageUrl: receiptImageUrl || "",
       status: "pending",
     });

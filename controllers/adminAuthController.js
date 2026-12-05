@@ -1,13 +1,17 @@
 const bcrypt = require("bcryptjs");
-const jwt = require("jsonwebtoken");
 const User = require("../models/User");
-const { getJwtSecret, getEnvAdminAccessKey } = require("../config/secrets");
+const InstructorSettings = require("../models/InstructorSettings");
+const { getEnvAdminAccessKey } = require("../config/secrets");
+const {
+  signAdminToken,
+  getEffectiveAdminAccessKey,
+} = require("../utils/adminAuth");
+const { safeEqual } = require("../utils/security");
 
-function signAdminToken(userId) {
-  return jwt.sign({ id: userId, role: "admin" }, getJwtSecret(), {
-    expiresIn: "12h",
-  });
-}
+// A real bcrypt hash used to keep response timing uniform when the email is
+// unknown, so timing does not reveal whether an admin account exists.
+const DUMMY_PASSWORD_HASH =
+  "$2a$10$CwTycUXWue0Thq9StjUM0uJ8.MUgZb4pU1cSDIbT5DQ3SCdxWyzWa";
 
 async function loginAdmin(req, res) {
   try {
@@ -27,35 +31,32 @@ async function loginAdmin(req, res) {
       });
     }
 
-    const expectedKey = getEnvAdminAccessKey();
+    const settings = await InstructorSettings.findOne({ key: "default" });
+    const expectedKey = getEffectiveAdminAccessKey(settings);
     if (!expectedKey) {
       console.error(
-        "CONFIGURATION ERROR: ADMIN_ACCESS_KEY environment variable is not set on the server."
+        "CONFIGURATION ERROR: no admin access key is configured (ADMIN_ACCESS_KEY)."
       );
       return res.status(500).json({
-        message: "Server configuration error: administrator access key is not configured.",
-      });
-    }
-
-    if (submittedKey !== expectedKey) {
-      return res.status(401).json({
-        message: "Invalid 6-digit Secret Admin Access Key.",
+        message: "Administrator sign-in is temporarily unavailable.",
       });
     }
 
     const normalizedEmail = String(email).toLowerCase().trim();
     const user = await User.findOne({ email: normalizedEmail });
 
-    if (!user || user.role !== "admin") {
-      return res.status(403).json({
-        message: "Restricted: Instructor / Admin credentials required.",
-      });
-    }
+    // Always run the password hash and key comparison, and answer every
+    // failure with the same message, so no single factor can be confirmed or
+    // brute-forced on its own.
+    const passwordMatches = await bcrypt.compare(
+      String(password),
+      user?.passwordHash || DUMMY_PASSWORD_HASH
+    );
+    const keyMatches = safeEqual(submittedKey, expectedKey);
 
-    const matches = await bcrypt.compare(String(password), user.passwordHash);
-    if (!matches) {
+    if (!user || user.role !== "admin" || !passwordMatches || !keyMatches) {
       return res.status(401).json({
-        message: "Invalid administrator email or password.",
+        message: "Invalid administrator credentials.",
       });
     }
 
@@ -96,9 +97,15 @@ async function setupAdmin(req, res) {
       });
     }
 
-    if (String(masterSecretKey).trim() !== expectedKey) {
+    if (!safeEqual(String(masterSecretKey).trim(), expectedKey)) {
       return res.status(403).json({
         message: "Forbidden: Invalid master secret key.",
+      });
+    }
+
+    if (String(password).length < 10) {
+      return res.status(400).json({
+        message: "Admin password must be at least 10 characters.",
       });
     }
 

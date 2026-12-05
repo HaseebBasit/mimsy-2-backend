@@ -1,3 +1,4 @@
+const crypto = require("crypto");
 const bcrypt = require("bcryptjs");
 const InstructorSettings = require("../models/InstructorSettings");
 const User = require("../models/User");
@@ -7,6 +8,10 @@ const User = require("../models/User");
  * with ADMIN_EMAIL, ADMIN_PASSWORD, and ADMIN_ACCESS_KEY environment variables
  * on startup without hardcoding any credentials or altering non-admin data.
  */
+function fingerprint(value) {
+  return crypto.createHash("sha256").update(String(value)).digest("hex");
+}
+
 async function syncAdminFromEnv() {
   try {
     const envAccessKey = String(process.env.ADMIN_ACCESS_KEY || "").trim();
@@ -17,15 +22,20 @@ async function syncAdminFromEnv() {
 
     let settings = await InstructorSettings.findOne({ key: "default" });
     if (!settings) {
-      settings = await InstructorSettings.create({
-        key: "default",
-        ...(envAccessKey ? { adminAccessKey: envAccessKey } : {}),
-      });
+      settings = await InstructorSettings.create({ key: "default" });
       console.log("Initialized default Mimsy live classroom settings.");
-    } else if (envAccessKey && settings.adminAccessKey !== envAccessKey) {
-      settings.adminAccessKey = envAccessKey;
-      await settings.save();
-      console.log("Synced studio adminAccessKey setting from environment.");
+    }
+
+    // Apply ADMIN_ACCESS_KEY only when the env value itself has changed, so a
+    // key rotated from the admin Settings screen survives restarts.
+    if (envAccessKey) {
+      const keyPrint = fingerprint(envAccessKey);
+      if (settings.envAccessKeyFingerprint !== keyPrint || !settings.adminAccessKey) {
+        settings.adminAccessKey = envAccessKey;
+        settings.envAccessKeyFingerprint = keyPrint;
+        await settings.save();
+        console.log("Applied ADMIN_ACCESS_KEY from environment.");
+      }
     }
 
     if (!envEmail || !envPassword) {
@@ -35,48 +45,53 @@ async function syncAdminFromEnv() {
       return;
     }
 
-    const passwordHash = await bcrypt.hash(envPassword, 10);
-
     let adminUser = await User.findOne({ email: envEmail });
     if (!adminUser) {
       adminUser = await User.findOne({ role: "admin" });
     }
 
+    const envPasswordAlreadyApplied =
+      Boolean(settings.envAdminPasswordHash) &&
+      (await bcrypt.compare(envPassword, settings.envAdminPasswordHash));
+
     if (adminUser) {
+      let changed = false;
+      if (adminUser.role !== "admin" || adminUser.email !== envEmail) {
+        adminUser.email = envEmail;
+        adminUser.role = "admin";
+        changed = true;
+      }
+      // Reset the password from env only when ADMIN_PASSWORD changed, so a
+      // password changed from the admin Settings screen is not reverted on boot.
+      if (!envPasswordAlreadyApplied) {
+        adminUser.passwordHash = await bcrypt.hash(envPassword, 10);
+        adminUser.passwordChangedAt = new Date();
+        changed = true;
+      }
       adminUser.name = adminUser.name || "Mimsy";
-      adminUser.email = envEmail;
-      adminUser.passwordHash = passwordHash;
-      adminUser.role = "admin";
       adminUser.isEmailVerified = true;
-      adminUser.twoFactorEnabled = true;
-      if (User.schema.path("isVerified")) {
-        adminUser.isVerified = true;
+      if (changed) {
+        await adminUser.save();
+        console.log(`Synced admin account in MongoDB (${envEmail}).`);
       }
-      if (User.schema.path("adminAccessKey") && envAccessKey) {
-        adminUser.adminAccessKey = envAccessKey;
-      }
-      await adminUser.save();
-      console.log(`Synced admin account in MongoDB (${envEmail}).`);
     } else {
-      const newAdminPayload = {
+      await User.create({
         name: "Mimsy",
         email: envEmail,
-        passwordHash,
+        passwordHash: await bcrypt.hash(envPassword, 10),
         role: "admin",
         skillLevel: "Advanced",
         timezone: "Asia/Shanghai",
         isEmailVerified: true,
         twoFactorEnabled: true,
         activeDays: 1,
-      };
-      if (User.schema.path("isVerified")) {
-        newAdminPayload.isVerified = true;
-      }
-      if (User.schema.path("adminAccessKey") && envAccessKey) {
-        newAdminPayload.adminAccessKey = envAccessKey;
-      }
-      await User.create(newAdminPayload);
+      });
       console.log(`Created admin account in MongoDB (${envEmail}).`);
+    }
+
+    if (!envPasswordAlreadyApplied) {
+      settings.envAdminPasswordHash = await bcrypt.hash(envPassword, 10);
+      await settings.save();
     }
   } catch (error) {
     console.error(

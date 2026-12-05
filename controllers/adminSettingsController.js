@@ -1,7 +1,12 @@
 const bcrypt = require("bcryptjs");
 const InstructorSettings = require("../models/InstructorSettings");
 const { parseYoutubeVideo } = require("../utils/youtubeHelper");
-const { getEnvAdminAccessKey } = require("../config/secrets");
+const User = require("../models/User");
+const {
+  signAdminToken,
+  getEffectiveAdminAccessKey,
+} = require("../utils/adminAuth");
+const { cleanPlaceholder } = require("../utils/placeholders");
 
 async function getOrCreateSettings() {
   let settings = await InstructorSettings.findOne({ key: "default" });
@@ -26,26 +31,49 @@ function buildLmsTutorialPayload(settings) {
 
 function buildReceivingAccountsPayload(settings) {
   const rec = settings.receivingAccounts || {};
+  const bankAccountNumber = cleanPlaceholder(rec.bankTransfer?.accountNumber);
+  const bankIban = cleanPlaceholder(rec.bankTransfer?.iban);
+  const jazzNumber = cleanPlaceholder(rec.jazzCash?.mobileNumber);
+  const easyNumber = cleanPlaceholder(rec.easyPaisa?.mobileNumber);
+
+  // A channel is only offered to buyers when it is switched on AND has real
+  // account details; otherwise buyers could be told to pay into nothing.
   return {
     bankTransfer: {
-      enabled: rec.bankTransfer?.enabled !== false,
-      bankName: rec.bankTransfer?.bankName || "Meezan Bank",
-      accountTitle: rec.bankTransfer?.accountTitle || "Mimsy Crafts",
-      accountNumber: rec.bankTransfer?.accountNumber || "0104-0105928374",
-      iban: rec.bankTransfer?.iban || "PK36MEZN0001040105928374",
+      enabled:
+        rec.bankTransfer?.enabled === true &&
+        Boolean(bankAccountNumber || bankIban),
+      bankName: String(rec.bankTransfer?.bankName || "").trim(),
+      accountTitle: String(rec.bankTransfer?.accountTitle || "").trim(),
+      accountNumber: bankAccountNumber,
+      iban: bankIban,
     },
     jazzCash: {
-      enabled: rec.jazzCash?.enabled !== false,
-      accountTitle: rec.jazzCash?.accountTitle || "Mimsy Crafts",
-      mobileNumber: rec.jazzCash?.mobileNumber || "0300-8492014",
+      enabled: rec.jazzCash?.enabled === true && Boolean(jazzNumber),
+      accountTitle: String(rec.jazzCash?.accountTitle || "").trim(),
+      mobileNumber: jazzNumber,
     },
     easyPaisa: {
-      enabled: rec.easyPaisa?.enabled !== false,
-      accountTitle: rec.easyPaisa?.accountTitle || "Mimsy Crafts",
-      mobileNumber: rec.easyPaisa?.mobileNumber || "0345-8492014",
+      enabled: rec.easyPaisa?.enabled === true && Boolean(easyNumber),
+      accountTitle: String(rec.easyPaisa?.accountTitle || "").trim(),
+      mobileNumber: easyNumber,
     },
   };
 }
+
+function sanitizeChannelInput(input, allowedKeys) {
+  const out = {};
+  if (!input || typeof input !== "object") return out;
+  for (const key of allowedKeys) {
+    if (key === "enabled") {
+      if (typeof input.enabled === "boolean") out.enabled = input.enabled;
+    } else if (typeof input[key] === "string") {
+      out[key] = input[key].trim().slice(0, 120);
+    }
+  }
+  return out;
+}
+
 
 async function getAdminSettings(req, res) {
   try {
@@ -54,7 +82,7 @@ async function getAdminSettings(req, res) {
     return res.json({
       settings: {
         instructorName: settings.instructorName || req.user.name || "Mimsy",
-        contactEmail: settings.contactEmail || req.user.email,
+        contactEmail: cleanPlaceholder(settings.contactEmail) || req.user.email,
         studioLocation:
           settings.studioLocation || "China (Asia/Shanghai GMT+8)",
         usdToPkrRate: Number(settings.usdToPkrRate) || 278,
@@ -63,8 +91,7 @@ async function getAdminSettings(req, res) {
           settings.paymentInstructionsNote ||
           "Please transfer the exact PKR amount and upload a clear screenshot showing the Transaction ID (TID) and timestamp.",
         lmsTutorialVideo: buildLmsTutorialPayload(settings),
-        adminAccessKey:
-          getEnvAdminAccessKey() || settings.adminAccessKey || "",
+        adminAccessKey: getEffectiveAdminAccessKey(settings),
       },
       adminProfile: {
         id: String(req.user._id),
@@ -120,12 +147,21 @@ async function updateGeneralAdminSettings(req, res) {
       await req.user.save();
     }
     if (typeof contactEmail === "string" && contactEmail.trim()) {
-      settings.contactEmail = contactEmail.trim();
+      const cleanContact = contactEmail.trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanContact)) {
+        return res.status(400).json({ message: "Please enter a valid contact email." });
+      }
+      settings.contactEmail = cleanContact;
     }
     if (typeof studioLocation === "string" && studioLocation.trim()) {
       settings.studioLocation = studioLocation.trim();
     }
-    if (typeof usdToPkrRate === "number" && usdToPkrRate > 0) {
+    if (
+      typeof usdToPkrRate === "number" &&
+      Number.isFinite(usdToPkrRate) &&
+      usdToPkrRate > 0 &&
+      usdToPkrRate < 100000
+    ) {
       settings.usdToPkrRate = usdToPkrRate;
     }
     if (typeof paymentInstructionsNote === "string") {
@@ -152,19 +188,37 @@ async function updateGeneralAdminSettings(req, res) {
     }
 
     if (receivingAccounts && typeof receivingAccounts === "object") {
-      const curr = buildReceivingAccountsPayload(settings);
+      const rec = settings.receivingAccounts || {};
+      const current = (channel) =>
+        typeof rec[channel]?.toObject === "function"
+          ? rec[channel].toObject()
+          : { ...(rec[channel] || {}) };
       settings.receivingAccounts = {
         bankTransfer: {
-          ...curr.bankTransfer,
-          ...(receivingAccounts.bankTransfer || {}),
+          ...current("bankTransfer"),
+          ...sanitizeChannelInput(receivingAccounts.bankTransfer, [
+            "enabled",
+            "bankName",
+            "accountTitle",
+            "accountNumber",
+            "iban",
+          ]),
         },
         jazzCash: {
-          ...curr.jazzCash,
-          ...(receivingAccounts.jazzCash || {}),
+          ...current("jazzCash"),
+          ...sanitizeChannelInput(receivingAccounts.jazzCash, [
+            "enabled",
+            "accountTitle",
+            "mobileNumber",
+          ]),
         },
         easyPaisa: {
-          ...curr.easyPaisa,
-          ...(receivingAccounts.easyPaisa || {}),
+          ...current("easyPaisa"),
+          ...sanitizeChannelInput(receivingAccounts.easyPaisa, [
+            "enabled",
+            "accountTitle",
+            "mobileNumber",
+          ]),
         },
       };
     }
@@ -194,16 +248,16 @@ async function updateAdminSecurity(req, res) {
   try {
     const { currentPassword, newPassword, newAccessKey } = req.body || {};
     const settings = await getOrCreateSettings();
+    let passwordChanged = false;
 
+    let nextAccessKey = "";
     if (newAccessKey !== undefined && newAccessKey !== "") {
-      const trimmedKey = String(newAccessKey).trim();
-      if (!/^\d{6}$/.test(trimmedKey)) {
+      nextAccessKey = String(newAccessKey).trim();
+      if (!/^\d{6}$/.test(nextAccessKey)) {
         return res.status(400).json({
           message: "Admin 2FA Access Key must be exactly 6 numeric digits.",
         });
       }
-      settings.adminAccessKey = trimmedKey;
-      await settings.save();
     }
 
     if (newPassword) {
@@ -212,31 +266,41 @@ async function updateAdminSecurity(req, res) {
           message: "Current password is required to change your admin password.",
         });
       }
-      if (String(newPassword).length < 6) {
+      if (String(newPassword).length < 10) {
         return res.status(400).json({
-          message: "New admin password must be at least 6 characters.",
+          message: "New admin password must be at least 10 characters.",
         });
       }
 
-      const matches = await bcrypt.compare(
-        String(currentPassword),
-        req.user.passwordHash
-      );
+      // protect() strips passwordHash from req.user, so load it explicitly.
+      const adminUser = await User.findById(req.user._id);
+      const matches =
+        adminUser &&
+        (await bcrypt.compare(String(currentPassword), adminUser.passwordHash));
       if (!matches) {
         return res.status(400).json({
           message: "Current admin password does not match.",
         });
       }
 
-      req.user.passwordHash = await bcrypt.hash(String(newPassword), 10);
-      await req.user.save();
+      adminUser.passwordHash = await bcrypt.hash(String(newPassword), 10);
+      adminUser.passwordChangedAt = new Date();
+      await adminUser.save();
+      passwordChanged = true;
+    }
+
+    if (nextAccessKey) {
+      settings.adminAccessKey = nextAccessKey;
+      await settings.save();
     }
 
     return res.json({
       message: "Administrator security credentials updated.",
-      adminAccessKey:
-        settings.adminAccessKey || getEnvAdminAccessKey(),
+      adminAccessKey: getEffectiveAdminAccessKey(settings),
       twoFactorEnabled: true,
+      ...(passwordChanged
+        ? { token: signAdminToken(req.user._id), passwordChanged: true }
+        : {}),
     });
   } catch (error) {
     return res.status(500).json({

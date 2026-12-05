@@ -1,3 +1,4 @@
+const { resolveMeetingDetails } = require("../utils/placeholders");
 const Order = require("../models/Order");
 const User = require("../models/User");
 const Pattern = require("../models/Pattern");
@@ -82,12 +83,10 @@ async function unlockOrderOnStudentAccount(order) {
       order.tier && String(order.tier).toLowerCase().includes("zoom")
         ? "Zoom"
         : "Google Meet";
-    const isZoom = platform === "Zoom";
-    const assignedLink = isZoom
-      ? settings.defaultZoomUrl
-      : settings.defaultGoogleMeetUrl;
-    const assignedId = isZoom ? "8945123490" : "mimsy-crochet-live";
-    const assignedPasscode = settings.defaultZoomPasscode || "813740";
+    const meeting = resolveMeetingDetails(settings, platform);
+    const assignedLink = meeting.meetingLink;
+    const assignedId = meeting.meetingId;
+    const assignedPasscode = meeting.meetingPasscode;
 
     const existingBooking = await LiveBooking.findOne({
       userId: student._id,
@@ -338,14 +337,12 @@ async function quickVerifyOrder(req, res) {
       const settings =
         (await InstructorSettings.findOne({ key: "default" })) ||
         (await InstructorSettings.create({ key: "default" }));
-      const isZoom = booking.platform === "Zoom";
+      const meeting = resolveMeetingDetails(settings, booking.platform);
       booking.status = "confirmed";
-      booking.meetingLink = isZoom
-        ? settings.defaultZoomUrl
-        : settings.defaultGoogleMeetUrl;
-      booking.meetingId = isZoom ? "8945123490" : "mimsy-crochet-live";
-      booking.meetingPasscode = settings.defaultZoomPasscode || "813740";
-      booking.passcode = booking.meetingPasscode;
+      booking.meetingLink = meeting.meetingLink;
+      booking.meetingId = meeting.meetingId;
+      booking.meetingPasscode = meeting.meetingPasscode;
+      booking.passcode = meeting.meetingPasscode;
     } else {
       booking.status = "rejected";
       booking.meetingLink = "";

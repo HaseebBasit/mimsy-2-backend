@@ -5,7 +5,8 @@ const path = require("path");
 const express = require("express");
 const cors = require("cors");
 const helmet = require("helmet");
-const rateLimit = require("express-rate-limit");
+const { rateLimit, ipKeyGenerator } = require("express-rate-limit");
+const { getClientIp } = require("./utils/security");
 const connectDB = require("./config/db");
 const { syncAdminFromEnv } = require("./utils/seedDemoData");
 const { validateRequiredSecurityEnv } = require("./config/secrets");
@@ -83,40 +84,61 @@ const corsOptions = {
 
 app.use(cors(corsOptions));
 app.options("*", cors(corsOptions));
-app.use(express.json({ limit: "15mb" }));
+app.use(express.json({ limit: "2mb" }));
 
 for (const subdir of ["receipts", "pdfs", "tmp"]) {
   fs.mkdirSync(path.join(__dirname, "uploads", subdir), { recursive: true });
 }
 
-const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
+const clientIpKey = (req) => ipKeyGenerator(getClientIp(req));
+
+const normalizedBodyEmail = (req) =>
+  String(req.body?.email || "")
+    .toLowerCase()
+    .trim()
+    .slice(0, 254);
+
+function buildLimiter({ max, message, keyGenerator = clientIpKey, skip }) {
+  return rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator,
+    skip,
+    message: { message },
+  });
+}
+
+const isReadOnlyRequest = (req) =>
+  req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS";
+
+// Per-visitor limit on credential / OTP endpoints. Read-only calls such as
+// GET /api/auth/me run on every page load and are not rate limited here.
+const authLimiter = buildLimiter({
   max: 25,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: {
-    message: "Too many authentication attempts. Please try again later.",
-  },
+  message: "Too many authentication attempts. Please try again later.",
+  skip: isReadOnlyRequest,
 });
 
-const adminAuthLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
+// Per-account limit that holds even when an attacker rotates IPs.
+const authAccountLimiter = buildLimiter({
   max: 10,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: {
-    message: "Too many administrator login attempts. Please try again later.",
-  },
+  message: "Too many attempts for this account. Please wait 15 minutes and try again.",
+  keyGenerator: (req) => `acct:${normalizedBodyEmail(req)}`,
+  skip: (req) => isReadOnlyRequest(req) || !normalizedBodyEmail(req),
 });
 
-const uploadLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
+const adminAuthLimiter = buildLimiter({
+  max: 10,
+  message: "Too many administrator login attempts. Please try again later.",
+  skip: isReadOnlyRequest,
+});
+
+const uploadLimiter = buildLimiter({
   max: 30,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: {
-    message: "Too many upload requests. Please slow down and try again.",
-  },
+  message: "Too many upload requests. Please slow down and try again.",
+  skip: isReadOnlyRequest,
 });
 
 // Public access for catalog cover & gallery image fallbacks (safe path-validated read-only)
@@ -235,7 +257,7 @@ app.get("/api/uploads/:subfolder/:filename", async (req, res, next) => {
 
 app.use("/api/health", healthRoutes);
 
-app.use("/api/auth", authLimiter, authRoutes);
+app.use("/api/auth", authLimiter, authAccountLimiter, authRoutes);
 app.use("/api/dashboard", dashboardRoutes);
 app.use("/api/orders", uploadLimiter, orderRoutes);
 app.use("/api/courses", courseRoutes);
@@ -255,14 +277,9 @@ app.use("/api/admin/live-slots", adminLiveRoutes);
 app.use("/api/admin/orders", adminOrderRoutes);
 app.use("/api/admin/student-progress", adminStudentRoutes);
 app.use("/api/admin/settings", adminSettingsRoutes);
-const contactLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
+const contactLimiter = buildLimiter({
   max: 12,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: {
-    message: "Too many inquiry submissions. Please wait a few minutes and try again.",
-  },
+  message: "Too many inquiry submissions. Please wait a few minutes and try again.",
 });
 
 app.use("/api/payments", paymentRoutes);

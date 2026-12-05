@@ -1,3 +1,4 @@
+const { resolveMeetingDetails } = require("../utils/placeholders");
 const Order = require("../models/Order");
 const LiveBooking = require("../models/LiveBooking");
 const InstructorSettings = require("../models/InstructorSettings");
@@ -190,14 +191,12 @@ async function verifyAdminOrder(req, res) {
       const settings =
         (await InstructorSettings.findOne({ key: "default" })) ||
         (await InstructorSettings.create({ key: "default" }));
-      const isZoom = booking.platform === "Zoom";
+      const meeting = resolveMeetingDetails(settings, booking.platform);
       booking.status = "confirmed";
-      booking.meetingLink = isZoom
-        ? settings.defaultZoomUrl
-        : settings.defaultGoogleMeetUrl;
-      booking.meetingId = isZoom ? "8945123490" : "mimsy-crochet-live";
-      booking.meetingPasscode = settings.defaultZoomPasscode || "813740";
-      booking.passcode = booking.meetingPasscode;
+      booking.meetingLink = meeting.meetingLink;
+      booking.meetingId = meeting.meetingId;
+      booking.meetingPasscode = meeting.meetingPasscode;
+      booking.passcode = meeting.meetingPasscode;
     } else {
       booking.status = "rejected";
       booking.meetingLink = "";
@@ -225,8 +224,12 @@ async function verifyAdminOrder(req, res) {
 }
 
 function escapeCsvCell(value) {
-  const str = String(value ?? "");
-  if (/[",\n]/.test(str)) {
+  let str = String(value ?? "");
+  // Neutralise spreadsheet formulas (CSV injection) from student-supplied text.
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  if (/[",\n\r]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }
   return str;

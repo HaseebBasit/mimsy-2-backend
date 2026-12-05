@@ -1,3 +1,4 @@
+const { cleanPlaceholder } = require("../utils/placeholders");
 const InstructorSettings = require("../models/InstructorSettings");
 const LiveBooking = require("../models/LiveBooking");
 
@@ -70,10 +71,9 @@ function formatSettingsResponse(s) {
       ? s.eveningSlotsGMT8
       : ["06:30 PM - 07:15 PM"],
     defaultPlatform: s.defaultPlatform === "Zoom" ? "Zoom" : "Google Meet",
-    defaultGoogleMeetUrl:
-      s.defaultGoogleMeetUrl || "https://meet.google.com/mimsy-crochet-live",
-    defaultZoomUrl: s.defaultZoomUrl || "https://zoom.us/j/8945123490",
-    defaultZoomPasscode: s.defaultZoomPasscode || "813740",
+    defaultGoogleMeetUrl: cleanPlaceholder(s.defaultGoogleMeetUrl),
+    defaultZoomUrl: cleanPlaceholder(s.defaultZoomUrl),
+    defaultZoomPasscode: cleanPlaceholder(s.defaultZoomPasscode),
     bufferMinutes: Number(s.bufferMinutes) || 15,
     hourlyFeeUSD: Number(s.hourlyFeeUSD ?? s.sessionPriceUSD) || 45,
     hourlyFeePKR: Number(s.hourlyFeePKR ?? s.sessionPricePKR) || 12500,
@@ -91,12 +91,8 @@ function formatQueueItem(b) {
     timeSlotStudentLocal: b.timeSlotStudentLocal || b.timeSlotLocal,
     platform: b.platform === "Zoom" ? "Zoom" : "Google Meet",
     status: b.status === "upcoming" ? "confirmed" : b.status,
-    meetingLink:
-      b.meetingLink ||
-      (b.platform === "Zoom"
-        ? "https://zoom.us/j/8945123490"
-        : "https://meet.google.com/mimsy-crochet-live"),
-    meetingPasscode: b.meetingPasscode || b.passcode || "813740",
+    meetingLink: cleanPlaceholder(b.meetingLink),
+    meetingPasscode: cleanPlaceholder(b.meetingPasscode || b.passcode),
   };
 }
 

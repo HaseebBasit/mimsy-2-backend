@@ -3,7 +3,8 @@ const Course = require("../models/Course");
 const InstructorSettings = require("../models/InstructorSettings");
 const Order = require("../models/Order");
 const LiveBooking = require("../models/LiveBooking");
-const { formatUserResponse } = require("./authController");
+const User = require("../models/User");
+const { formatUserResponse, signSessionToken } = require("./authController");
 
 async function getOverview(req, res) {
   try {
@@ -329,14 +330,24 @@ async function getSettings(req, res) {
   }
 }
 
+const MAX_AVATAR_DATA_URL_LENGTH = 400 * 1024;
+
+function isValidTimezone(tz) {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function updateProfile(req, res) {
   try {
-    const { name, skillLevel, timezone, avatarUrl, twoFactorEnabled } =
-      req.body;
+    const { name, skillLevel, timezone, avatarUrl } = req.body || {};
     const user = req.user;
 
     if (typeof name === "string" && name.trim()) {
-      user.name = name.trim();
+      user.name = name.trim().slice(0, 80);
     }
     if (skillLevel === "Beginner" || skillLevel === "Advanced") {
       user.skillLevel = skillLevel;
@@ -345,21 +356,25 @@ async function updateProfile(req, res) {
         skillLevel.toLowerCase() === "advanced" ? "Advanced" : "Beginner";
     }
     if (typeof timezone === "string" && timezone.trim()) {
-      user.timezone = timezone.trim();
+      const cleanTz = timezone.trim().slice(0, 64);
+      if (!isValidTimezone(cleanTz)) {
+        return res.status(400).json({ message: "Invalid timezone." });
+      }
+      user.timezone = cleanTz;
     }
     if (typeof avatarUrl === "string") {
       const cleanAvatar = avatarUrl.trim();
-      const isValidAvatar =
-        cleanAvatar === "" ||
-        /^https?:\/\//i.test(cleanAvatar) ||
-        /^data:image\/(png|jpe?g|webp|gif);base64,/i.test(cleanAvatar);
-      if (!isValidAvatar) {
-        return res.status(400).json({ message: "Invalid avatar URL format." });
+      const isHttpsAvatar = /^https:\/\//i.test(cleanAvatar) && cleanAvatar.length <= 2048;
+      const isDataAvatar =
+        /^data:image\/(png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/i.test(cleanAvatar) &&
+        cleanAvatar.length <= MAX_AVATAR_DATA_URL_LENGTH;
+      if (cleanAvatar !== "" && !isHttpsAvatar && !isDataAvatar) {
+        return res.status(400).json({
+          message:
+            "Invalid profile photo. Please upload a PNG, JPEG, or WebP image under 300 KB.",
+        });
       }
       user.avatarUrl = cleanAvatar;
-    }
-    if (typeof twoFactorEnabled === "boolean") {
-      user.twoFactorEnabled = twoFactorEnabled;
     }
 
     await user.save();
@@ -382,13 +397,17 @@ async function updatePassword(req, res) {
         message: "Both currentPassword and newPassword are required.",
       });
     }
-    if (String(newPassword).length < 6) {
+    if (String(newPassword).length < 8) {
       return res.status(400).json({
-        message: "New password must be at least 6 characters long.",
+        message: "New password must be at least 8 characters long.",
       });
     }
 
-    const user = req.user;
+    // protect() strips passwordHash from req.user, so load it explicitly.
+    const user = await User.findById(req.user._id);
+    if (!user) {
+      return res.status(401).json({ message: "User account not found." });
+    }
     const matches = await bcrypt.compare(
       String(currentPassword),
       user.passwordHash
@@ -400,10 +419,12 @@ async function updatePassword(req, res) {
     }
 
     user.passwordHash = await bcrypt.hash(String(newPassword), 10);
+    user.passwordChangedAt = new Date();
     await user.save();
 
     return res.json({
       message: "Password updated successfully.",
+      token: signSessionToken(user._id),
     });
   } catch (error) {
     return res.status(500).json({

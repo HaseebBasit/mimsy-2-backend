@@ -1,3 +1,5 @@
+const { isTrustedReceiptUrl, cleanTransactionId } = require("../utils/receipts");
+const { resolveMeetingDetails } = require("../utils/placeholders");
 const Order = require("../models/Order");
 const Pattern = require("../models/Pattern");
 const Course = require("../models/Course");
@@ -140,39 +142,38 @@ async function unlockOrderForUser(user, order, extraSlotData = {}) {
     const settings =
       (await InstructorSettings.findOne({ key: "default" })) ||
       (await InstructorSettings.create({ key: "default" }));
-    const slotParts = String(
-      extraSlotData.slot || "Thursday, Dec 17, 2026 • 2:30 PM (GMT+8)"
-    ).split("•");
-    const dateLabel = slotParts[0]?.trim() || "Thursday, Dec 17, 2026";
-    const timeStr = slotParts[1]?.trim() || "02:30 PM GMT+8";
-    const platform = extraSlotData.platform === "Zoom" ? "Zoom" : "Google Meet";
-    const isZoom = platform === "Zoom";
 
-    await LiveBooking.create({
+    // The booking (date, time, topic) was recorded when the receipt was
+    // uploaded; approving the order confirms that booking rather than
+    // inventing a new one with a made-up date.
+    const booking = await LiveBooking.findOne({
       userId: user._id,
-      studentName: user.name || "Student",
-      topic:
-        extraSlotData.topic || "Reviewing Amigurumi Decreases & Tension Control",
-      mentorName: "Mimsy",
-      dateStr: dateLabel,
-      dateLabel,
-      timeSlotGMT8: timeStr.includes("PKT") ? "Synced Slot" : timeStr,
-      timeSlotStudentLocal: timeStr.includes("PKT")
-        ? timeStr
-        : "Converted to Local Time",
-      timeSlotLocal: timeStr.includes("PKT")
-        ? timeStr
-        : "Converted to Local Time",
-      platform,
-      meetingLink: isZoom
-        ? settings.defaultZoomUrl
-        : settings.defaultGoogleMeetUrl,
-      meetingId: isZoom ? "8945123490" : "mimsy-crochet-live",
-      meetingPasscode: settings.defaultZoomPasscode || "",
-      passcode: settings.defaultZoomPasscode || "",
-      status: "confirmed",
-    });
+      transactionId: order.transactionId || order.transactionRef,
+    }).sort({ createdAt: -1 });
+    if (!booking) return;
+
+    const meeting = resolveMeetingDetails(settings, booking.platform);
+    booking.status = "confirmed";
+    if (!booking.meetingLink) {
+      booking.meetingLink = meeting.meetingLink;
+      booking.meetingId = meeting.meetingId;
+      booking.meetingPasscode = meeting.meetingPasscode;
+      booking.passcode = meeting.meetingPasscode;
+    }
+    await booking.save();
   }
+}
+
+/**
+ * Splits a slot label such as "Monday, Dec 7, 2026 • 02:00 PM – 02:45 PM (GMT+8)"
+ * into its date and time parts.
+ */
+function splitSlotLabel(raw) {
+  const [datePart, ...rest] = String(raw || "").split("•");
+  return {
+    date: String(datePart || "").trim().slice(0, 80),
+    time: rest.join("•").trim().slice(0, 80),
+  };
 }
 
 async function checkout(req, res) {
@@ -204,12 +205,17 @@ async function checkout(req, res) {
       });
     }
 
-    const cleanTrx = String(transactionId || transactionRef || "").trim();
+    const cleanTrx = cleanTransactionId(transactionId || transactionRef);
     const cleanReceipt = String(receiptImageUrl || "").trim();
     if (!cleanTrx || !cleanReceipt) {
       return res.status(400).json({
         message:
-          "Transaction ID (TID) and Cloudinary payment receipt screenshot are required.",
+          "Transaction ID (TID) and payment receipt screenshot are required.",
+      });
+    }
+    if (!isTrustedReceiptUrl(cleanReceipt)) {
+      return res.status(400).json({
+        message: "Please upload your payment receipt screenshot again.",
       });
     }
 
@@ -298,7 +304,8 @@ async function uploadReceiptOrder(req, res) {
       platform,
     } = req.body;
 
-    if (!itemType || !paymentMethod || !transactionId) {
+    const cleanTrx = cleanTransactionId(transactionId);
+    if (!itemType || !paymentMethod || !cleanTrx) {
       return res.status(400).json({
         message: "itemType, paymentMethod, and transactionId are required.",
       });
@@ -334,7 +341,7 @@ async function uploadReceiptOrder(req, res) {
         .json({ message: pricing.errorMessage });
     }
 
-    let receiptUrl = req.body.receiptImageUrl || "";
+    let receiptUrl = "";
     let receiptPublicId = "";
 
     if (req.file && req.file.buffer) {
@@ -368,8 +375,8 @@ async function uploadReceiptOrder(req, res) {
       amountUSD: pricing.amountUSD,
       amountPKR: pricing.amountPKR,
       paymentMethod: normalizedMethod,
-      transactionId: String(transactionId).trim(),
-      transactionRef: String(transactionId).trim(),
+      transactionId: cleanTrx,
+      transactionRef: cleanTrx,
       receiptImageUrl: receiptUrl,
       receiptPublicId,
       status: "pending",
@@ -378,28 +385,33 @@ async function uploadReceiptOrder(req, res) {
     let liveBooking = null;
     if (itemType === "live_session") {
       const normalizedPlatform = platform === "Zoom" ? "Zoom" : "Google Meet";
+      // Older clients send the whole slot label ("date • time") in dateStr.
+      const slot = splitSlotLabel(dateStr);
+      const slotDate = slot.date || "Upcoming Slot";
+      const gmt8Time =
+        String(timeSlotGMT8 || "").trim().slice(0, 80) ||
+        (slot.time.includes("GMT+8") ? slot.time : "");
+      const localTime =
+        String(timeSlotStudentLocal || "").trim().slice(0, 80) ||
+        (slot.time && !slot.time.includes("GMT+8") ? slot.time : "");
       liveBooking = await LiveBooking.create({
         userId: req.user._id,
         studentName: req.user.name || "Student",
         topic: String(
           topic || pricing.resolvedTitle || "1-on-1 Crochet Mentorship"
-        ).trim(),
+        )
+          .trim()
+          .slice(0, 500),
         mentorName: "Mimsy",
-        patternSlug: patternSlug ? String(patternSlug).trim() : "",
-        dateStr: String(dateStr || "Upcoming Slot").trim(),
-        dateLabel: String(dateStr || "Upcoming Slot").trim(),
-        timeSlotGMT8: String(
-          timeSlotGMT8 || "02:00 PM – 02:45 PM (GMT+8)"
-        ).trim(),
-        timeSlotStudentLocal: String(
-          timeSlotStudentLocal || "11:00 AM – 11:45 AM (PKT)"
-        ).trim(),
-        timeSlotLocal: String(
-          timeSlotStudentLocal || "11:00 AM – 11:45 AM (PKT)"
-        ).trim(),
+        patternSlug: patternSlug ? String(patternSlug).trim().slice(0, 120) : "",
+        dateStr: slotDate,
+        dateLabel: slotDate,
+        timeSlotGMT8: gmt8Time || localTime || "Time to be confirmed",
+        timeSlotStudentLocal: localTime,
+        timeSlotLocal: localTime,
         platform: normalizedPlatform,
         paymentMethod: normalizedMethod,
-        transactionId: String(transactionId).trim(),
+        transactionId: cleanTrx,
         receiptImageUrl: receiptUrl,
         receiptPublicId,
         status: "pending_verification",

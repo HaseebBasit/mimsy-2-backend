@@ -1,3 +1,5 @@
+const { isTrustedReceiptUrl } = require("../utils/receipts");
+const { resolveMeetingDetails } = require("../utils/placeholders");
 const InstructorSettings = require("../models/InstructorSettings");
 const LiveBooking = require("../models/LiveBooking");
 const {
@@ -55,13 +57,6 @@ function addMinutesToTimeLabel(timeStr, durationMins = 45) {
   return `${String(endHour12).padStart(2, "0")}:${endMins} ${endMeridian}`;
 }
 
-function buildMeetingIdFromUrl(url, platform) {
-  if (!url) {
-    return platform === "Zoom" ? "894-512-3490" : "mimsy-crochet-live";
-  }
-  const parts = url.split("/").filter(Boolean);
-  return parts[parts.length - 1] || "mimsy-crochet-live";
-}
 
 function sanitizeLiveBooking(doc) {
   const isConfirmed =
@@ -190,6 +185,12 @@ async function bookLiveReceipt(req, res) {
       });
     }
 
+    if (!isTrustedReceiptUrl(receiptImageUrl)) {
+      return res.status(400).json({
+        message: "Please upload your payment receipt screenshot again.",
+      });
+    }
+
     if (isStripePaymentMethod(paymentMethod)) {
       return res.status(400).json({
         message:
@@ -216,7 +217,7 @@ async function bookLiveReceipt(req, res) {
       timeSlotLocal: computedLocal,
       platform: normalizedPlatform,
       paymentMethod: normalizedMethod,
-      transactionId: String(transactionId).trim(),
+      transactionId: String(transactionId).trim().slice(0, 64),
       receiptImageUrl: receiptImageUrl || "",
       status: "pending_verification",
       meetingLink: "",
@@ -272,24 +273,23 @@ async function verifyLiveBooking(req, res) {
     }
 
     const settings = await getOrCreateInstructorSettings();
-    const isZoom = booking.platform === "Zoom";
-    const resolvedLink =
-      typeof customMeetingLink === "string" && customMeetingLink.trim()
-        ? customMeetingLink.trim()
-        : isZoom
-          ? settings.defaultZoomUrl
-          : settings.defaultGoogleMeetUrl;
-
-    const resolvedPasscode =
-      typeof customPasscode === "string" && customPasscode.trim()
-        ? customPasscode.trim()
-        : settings.defaultZoomPasscode || "813740";
+    const customLink =
+      typeof customMeetingLink === "string" ? customMeetingLink.trim() : "";
+    if (customLink && !/^https:\/\//i.test(customLink)) {
+      return res
+        .status(400)
+        .json({ message: "Meeting link must be an https:// URL." });
+    }
+    const meeting = resolveMeetingDetails(settings, booking.platform, {
+      link: customLink,
+      passcode: typeof customPasscode === "string" ? customPasscode : "",
+    });
 
     booking.status = "confirmed";
-    booking.meetingLink = resolvedLink;
-    booking.meetingId = buildMeetingIdFromUrl(resolvedLink, booking.platform);
-    booking.meetingPasscode = resolvedPasscode;
-    booking.passcode = resolvedPasscode;
+    booking.meetingLink = meeting.meetingLink;
+    booking.meetingId = meeting.meetingId;
+    booking.meetingPasscode = meeting.meetingPasscode;
+    booking.passcode = meeting.meetingPasscode;
     if (!booking.instructorNotes || booking.instructorNotes.startsWith("Notes will appear")) {
       booking.instructorNotes =
         "Mimsy's feedback: Looking forward to checking your stitch tension and guiding you step by step on your current row.";

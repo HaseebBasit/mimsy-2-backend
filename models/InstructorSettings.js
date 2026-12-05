@@ -44,7 +44,7 @@ const instructorSettingsSchema = new mongoose.Schema(
     },
     contactEmail: {
       type: String,
-      default: "admin@mimsy.crafts.com",
+      default: "",
     },
     studioLocation: {
       type: String,
@@ -58,23 +58,34 @@ const instructorSettingsSchema = new mongoose.Schema(
       type: String,
       default: "",
     },
+    // Fingerprints of the ADMIN_ACCESS_KEY / ADMIN_PASSWORD env values last
+    // applied on boot. Env changes take effect once; changes made in the admin
+    // UI are not overwritten on every restart.
+    envAccessKeyFingerprint: {
+      type: String,
+      default: "",
+    },
+    envAdminPasswordHash: {
+      type: String,
+      default: "",
+    },
     receivingAccounts: {
       bankTransfer: {
-        enabled: { type: Boolean, default: true },
-        bankName: { type: String, default: "Meezan Bank" },
-        accountTitle: { type: String, default: "Mimsy Crafts" },
-        accountNumber: { type: String, default: "0104-0105928374" },
-        iban: { type: String, default: "PK36MEZN0001040105928374" },
+        enabled: { type: Boolean, default: false },
+        bankName: { type: String, default: "" },
+        accountTitle: { type: String, default: "" },
+        accountNumber: { type: String, default: "" },
+        iban: { type: String, default: "" },
       },
       jazzCash: {
-        enabled: { type: Boolean, default: true },
-        accountTitle: { type: String, default: "Mimsy Crafts" },
-        mobileNumber: { type: String, default: "0300-8492014" },
+        enabled: { type: Boolean, default: false },
+        accountTitle: { type: String, default: "" },
+        mobileNumber: { type: String, default: "" },
       },
       easyPaisa: {
-        enabled: { type: Boolean, default: true },
-        accountTitle: { type: String, default: "Mimsy Crafts" },
-        mobileNumber: { type: String, default: "0345-8492014" },
+        enabled: { type: Boolean, default: false },
+        accountTitle: { type: String, default: "" },
+        mobileNumber: { type: String, default: "" },
       },
     },
     paymentInstructionsNote: {
@@ -144,15 +155,15 @@ const instructorSettingsSchema = new mongoose.Schema(
     },
     defaultGoogleMeetUrl: {
       type: String,
-      default: "https://meet.google.com/mimsy-crochet-live",
+      default: "",
     },
     defaultZoomUrl: {
       type: String,
-      default: "https://zoom.us/j/8945123490",
+      default: "",
     },
     defaultZoomPasscode: {
       type: String,
-      default: "813740",
+      default: "",
     },
     bufferMinutes: {
       type: Number,
