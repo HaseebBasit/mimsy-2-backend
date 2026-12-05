@@ -1,4 +1,5 @@
 const express = require("express");
+const { dedupeDownloadTracking } = require("../middleware/downloadDedupe");
 const {
   getPublicPatterns,
   getPublicPatternBySlug,
@@ -15,7 +16,7 @@ const router = express.Router();
 
 router.get("/public", getPublicPatterns);
 router.get("/public/:slug", getPublicPatternBySlug);
-router.post("/public/:slug/track-download", trackPublicPatternDownload);
+router.post("/public/:slug/track-download", dedupeDownloadTracking, trackPublicPatternDownload);
 router.get("/student-library", protect, getStudentLibrary);
 router.post("/:slug/claim-free", protect, claimFreePattern);
 router.post("/:slug/purchase-receipt", protect, submitPatternPurchaseReceipt);

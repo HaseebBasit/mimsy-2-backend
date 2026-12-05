@@ -1,4 +1,5 @@
 const { isTrustedReceiptUrl, cleanTransactionId } = require("../utils/receipts");
+const { validateRequestedSlot } = require("../utils/liveSlots");
 const { resolveMeetingDetails } = require("../utils/placeholders");
 const Order = require("../models/Order");
 const Pattern = require("../models/Pattern");
@@ -341,6 +342,26 @@ async function uploadReceiptOrder(req, res) {
         .json({ message: pricing.errorMessage });
     }
 
+    // Live sessions: check the requested slot before taking the receipt.
+    const liveSlot = splitSlotLabel(dateStr);
+    let slotStartAt = null;
+    if (itemType === "live_session") {
+      const settings =
+        (await InstructorSettings.findOne({ key: "default" })) ||
+        (await InstructorSettings.create({ key: "default" }));
+      const slotCheck = await validateRequestedSlot({
+        settings,
+        dateStr: liveSlot.date,
+        timeSlotGMT8:
+          String(timeSlotGMT8 || "").trim() ||
+          (liveSlot.time.includes("GMT+8") ? liveSlot.time : ""),
+      });
+      if (!slotCheck.ok) {
+        return res.status(slotCheck.status).json({ message: slotCheck.message });
+      }
+      slotStartAt = slotCheck.slotStartAt;
+    }
+
     let receiptUrl = "";
     let receiptPublicId = "";
 
@@ -386,7 +407,7 @@ async function uploadReceiptOrder(req, res) {
     if (itemType === "live_session") {
       const normalizedPlatform = platform === "Zoom" ? "Zoom" : "Google Meet";
       // Older clients send the whole slot label ("date • time") in dateStr.
-      const slot = splitSlotLabel(dateStr);
+      const slot = liveSlot;
       const slotDate = slot.date || "Upcoming Slot";
       const gmt8Time =
         String(timeSlotGMT8 || "").trim().slice(0, 80) ||
@@ -403,6 +424,7 @@ async function uploadReceiptOrder(req, res) {
           .trim()
           .slice(0, 500),
         mentorName: "Mimsy",
+        slotStartAt,
         patternSlug: patternSlug ? String(patternSlug).trim().slice(0, 120) : "",
         dateStr: slotDate,
         dateLabel: slotDate,

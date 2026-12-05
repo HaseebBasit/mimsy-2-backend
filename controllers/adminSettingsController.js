@@ -1,4 +1,5 @@
 const bcrypt = require("bcryptjs");
+const { generateTotpSecret, verifyTotp, buildOtpauthUrl } = require("../utils/totp");
 const InstructorSettings = require("../models/InstructorSettings");
 const { parseYoutubeVideo } = require("../utils/youtubeHelper");
 const User = require("../models/User");
@@ -91,7 +92,10 @@ async function getAdminSettings(req, res) {
           settings.paymentInstructionsNote ||
           "Please transfer the exact PKR amount and upload a clear screenshot showing the Transaction ID (TID) and timestamp.",
         lmsTutorialVideo: buildLmsTutorialPayload(settings),
-        adminAccessKey: getEffectiveAdminAccessKey(settings),
+        adminAccessKey: settings.adminTotpEnabled
+          ? ""
+          : getEffectiveAdminAccessKey(settings),
+        adminTotpEnabled: Boolean(settings.adminTotpEnabled),
       },
       adminProfile: {
         id: String(req.user._id),
@@ -309,7 +313,86 @@ async function updateAdminSecurity(req, res) {
   }
 }
 
+/** Step 1: create a new authenticator secret (not active until confirmed). */
+async function startAdminTotpSetup(req, res) {
+  try {
+    const settings = await getOrCreateSettings();
+    const secret = generateTotpSecret();
+    settings.adminTotpPendingSecret = secret;
+    await settings.save();
+    return res.json({
+      secret,
+      otpauthUrl: buildOtpauthUrl({ secret, accountName: req.user.email }),
+    });
+  } catch (error) {
+    return res.status(500).json({ message: "Could not start authenticator setup." });
+  }
+}
+
+/** Step 2: confirm a code from the app, then switch login over to TOTP. */
+async function confirmAdminTotpSetup(req, res) {
+  try {
+    const settings = await getOrCreateSettings();
+    if (!settings.adminTotpPendingSecret) {
+      return res.status(400).json({ message: "Start authenticator setup first." });
+    }
+    const counter = verifyTotp(settings.adminTotpPendingSecret, req.body?.code);
+    if (counter === null) {
+      return res.status(400).json({
+        message: "That code didn't match. Check your phone's clock and try the newest code.",
+      });
+    }
+    settings.adminTotpSecret = settings.adminTotpPendingSecret;
+    settings.adminTotpPendingSecret = "";
+    settings.adminTotpEnabled = true;
+    settings.adminTotpLastCounter = counter;
+    await settings.save();
+    return res.json({
+      adminTotpEnabled: true,
+      message: "Authenticator app enabled. Use its 6-digit code when you sign in.",
+    });
+  } catch (error) {
+    return res.status(500).json({ message: "Could not enable the authenticator app." });
+  }
+}
+
+/** Turn TOTP off (back to the access key); needs the password and a live code. */
+async function disableAdminTotp(req, res) {
+  try {
+    const settings = await getOrCreateSettings();
+    if (!settings.adminTotpEnabled) {
+      return res.json({ adminTotpEnabled: false });
+    }
+    const adminUser = await User.findById(req.user._id);
+    const passwordOk =
+      adminUser &&
+      (await bcrypt.compare(String(req.body?.currentPassword || ""), adminUser.passwordHash));
+    const counter = verifyTotp(settings.adminTotpSecret, req.body?.code, {
+      lastUsedCounter: settings.adminTotpLastCounter ?? -1,
+    });
+    if (!passwordOk || counter === null) {
+      return res.status(400).json({
+        message: "Enter your current password and a fresh authenticator code.",
+      });
+    }
+    settings.adminTotpEnabled = false;
+    settings.adminTotpSecret = "";
+    settings.adminTotpLastCounter = -1;
+    await settings.save();
+    return res.json({
+      adminTotpEnabled: false,
+      adminAccessKey: getEffectiveAdminAccessKey(settings),
+      message: "Authenticator app turned off. Sign-in uses your 6-digit access key again.",
+    });
+  } catch (error) {
+    return res.status(500).json({ message: "Could not turn off the authenticator app." });
+  }
+}
+
 module.exports = {
+  startAdminTotpSetup,
+  confirmAdminTotpSetup,
+  disableAdminTotp,
   getAdminSettings,
   getPublicReceivingAccounts,
   updateGeneralAdminSettings,

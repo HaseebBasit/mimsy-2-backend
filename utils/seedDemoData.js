@@ -32,6 +32,14 @@ async function syncAdminFromEnv() {
       const keyPrint = fingerprint(envAccessKey);
       if (settings.envAccessKeyFingerprint !== keyPrint || !settings.adminAccessKey) {
         settings.adminAccessKey = envAccessKey;
+        if (settings.envAccessKeyFingerprint && settings.envAccessKeyFingerprint !== keyPrint) {
+          // Recovery path for a lost authenticator: changing ADMIN_ACCESS_KEY
+          // on the server switches sign-in back to the access key.
+          settings.adminTotpEnabled = false;
+          settings.adminTotpSecret = "";
+          settings.adminTotpPendingSecret = "";
+          settings.adminTotpLastCounter = -1;
+        }
         settings.envAccessKeyFingerprint = keyPrint;
         await settings.save();
         console.log("Applied ADMIN_ACCESS_KEY from environment.");

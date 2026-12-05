@@ -1,4 +1,5 @@
 const bcrypt = require("bcryptjs");
+const { verifyTotp } = require("../utils/totp");
 const User = require("../models/User");
 const InstructorSettings = require("../models/InstructorSettings");
 const { getEnvAdminAccessKey } = require("../config/secrets");
@@ -27,13 +28,14 @@ async function loginAdmin(req, res) {
 
     if (!email || !password || !submittedKey) {
       return res.status(400).json({
-        message: "Admin email, password, and 6-digit access key are required.",
+        message: "Admin email, password, and 6-digit code are required.",
       });
     }
 
     const settings = await InstructorSettings.findOne({ key: "default" });
+    const totpEnabled = Boolean(settings?.adminTotpEnabled && settings.adminTotpSecret);
     const expectedKey = getEffectiveAdminAccessKey(settings);
-    if (!expectedKey) {
+    if (!totpEnabled && !expectedKey) {
       console.error(
         "CONFIGURATION ERROR: no admin access key is configured (ADMIN_ACCESS_KEY)."
       );
@@ -52,12 +54,26 @@ async function loginAdmin(req, res) {
       String(password),
       user?.passwordHash || DUMMY_PASSWORD_HASH
     );
-    const keyMatches = safeEqual(submittedKey, expectedKey);
+    let totpCounter = null;
+    if (totpEnabled) {
+      totpCounter = verifyTotp(settings.adminTotpSecret, submittedKey, {
+        lastUsedCounter: settings.adminTotpLastCounter ?? -1,
+      });
+    }
+    const keyMatches = totpEnabled
+      ? totpCounter !== null
+      : safeEqual(submittedKey, expectedKey);
 
     if (!user || user.role !== "admin" || !passwordMatches || !keyMatches) {
       return res.status(401).json({
         message: "Invalid administrator credentials.",
       });
+    }
+
+    if (totpEnabled) {
+      // Each authenticator code works once.
+      settings.adminTotpLastCounter = totpCounter;
+      await settings.save();
     }
 
     const token = signAdminToken(user._id);

@@ -1,4 +1,5 @@
 const { isTrustedReceiptUrl } = require("../utils/receipts");
+const { validateRequestedSlot, ACTIVE_BOOKING_STATUSES } = require("../utils/liveSlots");
 const { resolveMeetingDetails } = require("../utils/placeholders");
 const InstructorSettings = require("../models/InstructorSettings");
 const LiveBooking = require("../models/LiveBooking");
@@ -114,7 +115,17 @@ async function getAvailability(_req, res) {
       })
     );
 
+    // Start times already held by another student (no names or details).
+    const taken = await LiveBooking.find(
+      {
+        slotStartAt: { $gte: new Date() },
+        status: { $in: ACTIVE_BOOKING_STATUSES },
+      },
+      { slotStartAt: 1, _id: 0 }
+    ).lean();
+
     return res.json({
+      bookedSlotStarts: taken.map((b) => b.slotStartAt.toISOString()),
       instructorTimezone: settings.instructorTimezone,
       acceptingBookings: settings.acceptingBookings !== false,
       vacationMode: Boolean(settings.vacationMode),
@@ -198,6 +209,15 @@ async function bookLiveReceipt(req, res) {
       });
     }
 
+    const slotCheck = await validateRequestedSlot({
+      settings: await getOrCreateInstructorSettings(),
+      dateStr,
+      timeSlotGMT8,
+    });
+    if (!slotCheck.ok) {
+      return res.status(slotCheck.status).json({ message: slotCheck.message });
+    }
+
     const normalizedPlatform = platform === "Zoom" ? "Zoom" : "Google Meet";
     const normalizedMethod = normalizePaymentMethod(paymentMethod);
 
@@ -207,12 +227,13 @@ async function bookLiveReceipt(req, res) {
     const created = await LiveBooking.create({
       userId: req.user._id,
       studentName: req.user.name || "Student",
-      topic: String(topic).trim(),
+      topic: String(topic).trim().slice(0, 500),
       mentorName: "Mimsy",
+      slotStartAt: slotCheck.slotStartAt,
       patternSlug: patternSlug ? String(patternSlug).trim() : "",
-      dateStr: String(dateStr).trim(),
-      dateLabel: String(dateStr).trim(),
-      timeSlotGMT8: String(timeSlotGMT8).trim(),
+      dateStr: String(dateStr).trim().slice(0, 80),
+      dateLabel: String(dateStr).trim().slice(0, 80),
+      timeSlotGMT8: String(timeSlotGMT8).trim().slice(0, 80),
       timeSlotStudentLocal: computedLocal,
       timeSlotLocal: computedLocal,
       platform: normalizedPlatform,

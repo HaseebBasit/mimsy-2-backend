@@ -76,6 +76,12 @@ const liveBookingSchema = new mongoose.Schema(
       type: String,
       default: "",
     },
+    // Absolute session start (UTC); used to stop two students booking one slot.
+    slotStartAt: {
+      type: Date,
+      default: null,
+      index: true,
+    },
     status: {
       type: String,
       enum: [

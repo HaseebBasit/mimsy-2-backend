@@ -58,6 +58,24 @@ const instructorSettingsSchema = new mongoose.Schema(
       type: String,
       default: "",
     },
+    // Authenticator-app (TOTP) second factor for admin sign-in. When enabled
+    // it replaces the static access key at login.
+    adminTotpEnabled: {
+      type: Boolean,
+      default: false,
+    },
+    adminTotpSecret: {
+      type: String,
+      default: "",
+    },
+    adminTotpPendingSecret: {
+      type: String,
+      default: "",
+    },
+    adminTotpLastCounter: {
+      type: Number,
+      default: -1,
+    },
     // Fingerprints of the ADMIN_ACCESS_KEY / ADMIN_PASSWORD env values last
     // applied on boot. Env changes take effect once; changes made in the admin
     // UI are not overwritten on every restart.
