@@ -9,6 +9,10 @@ const StitchQuestion = require("../models/StitchQuestion");
 const {
   incrementApprovedOrderCatalogCounters,
 } = require("../utils/patternHelpers");
+const {
+  notifyOrderApproved,
+  notifyLiveSessionConfirmed,
+} = require("../utils/studentEmails");
 
 async function unlockOrderOnStudentAccount(order) {
   const student = await User.findById(order.userId);
@@ -100,8 +104,9 @@ async function unlockOrderOnStudentAccount(order) {
       existingBooking.meetingPasscode = assignedPasscode;
       existingBooking.passcode = assignedPasscode;
       await existingBooking.save();
+      return existingBooking;
     } else {
-      await LiveBooking.create({
+      return LiveBooking.create({
         userId: student._id,
         studentName: student.name || "Student",
         topic: order.itemTitle || "1-on-1 Crochet Mentorship",
@@ -311,8 +316,12 @@ async function quickVerifyOrder(req, res) {
       await order.save();
 
       if (action === "approve") {
-        await unlockOrderOnStudentAccount(order);
+        const booking = await unlockOrderOnStudentAccount(order);
         await incrementApprovedOrderCatalogCounters(order, wasAlreadyApproved);
+        if (!wasAlreadyApproved) {
+          const student = await User.findById(order.userId).select("name email");
+          notifyOrderApproved({ order, student, booking });
+        }
       }
 
       return res.json({
@@ -326,12 +335,16 @@ async function quickVerifyOrder(req, res) {
     }
 
     // Fallback check if itemId belongs to a LiveBooking receipt
-    const booking = await LiveBooking.findById(orderId);
+    const booking = await LiveBooking.findById(orderId).populate(
+      "userId",
+      "name email"
+    );
     if (!booking) {
       return res.status(404).json({
         message: "Pending order or booking receipt not found.",
       });
     }
+    const wasConfirmed = ["confirmed", "upcoming"].includes(booking.status);
 
     if (action === "approve") {
       const settings =
@@ -351,6 +364,9 @@ async function quickVerifyOrder(req, res) {
     }
 
     await booking.save();
+    if (action === "approve" && !wasConfirmed) {
+      notifyLiveSessionConfirmed({ booking, student: booking.userId });
+    }
 
     return res.json({
       message:

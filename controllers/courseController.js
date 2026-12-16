@@ -10,6 +10,7 @@ const {
 const {
   incrementApprovedOrderCatalogCounters,
 } = require("../utils/patternHelpers");
+const { notifyOrderApproved } = require("../utils/studentEmails");
 
 function buildEffectiveCourseModules(course) {
   if (Array.isArray(course.modules) && course.modules.length > 0) {
@@ -399,6 +400,10 @@ async function verifyCourseOrder(req, res) {
         });
         await student.save();
       }
+    }
+
+    if (!wasAlreadyApproved) {
+      notifyOrderApproved({ order, student });
     }
 
     return res.json({
