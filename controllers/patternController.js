@@ -97,7 +97,7 @@ async function trackPublicPatternDownload(req, res) {
     const updated = await Pattern.findOneAndUpdate(
       { slug: req.params.slug, isPublished: { $ne: false } },
       { $inc: { downloadCount: 1, downloadsCount: 1 } },
-      { new: true }
+      { returnDocument: "after" }
     ).select("slug downloadCount downloadsCount enrolledCount");
 
     if (!updated) {

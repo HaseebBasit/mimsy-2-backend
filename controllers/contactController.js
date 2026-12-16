@@ -9,6 +9,18 @@ function sanitizePlainText(value, maxLen = 1000) {
     .slice(0, maxLen);
 }
 
+// Like sanitizePlainText, but keeps line breaks so multi-paragraph messages
+// arrive intact (the studio email renders them with white-space: pre-wrap).
+function sanitizeMultilineText(value, maxLen = 2500) {
+  return String(value || "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/[\u0000-\u0009\u000B-\u001F\u007F]/g, " ")
+    .replace(/[<>]/g, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
+    .slice(0, maxLen);
+}
+
 function escapeHtml(text) {
   return String(text || "")
     .replace(/&/g, "&amp;")
@@ -57,7 +69,7 @@ async function submitContactInquiry(req, res) {
     const email = sanitizePlainText(req.body?.email, 160).toLowerCase();
     const topic = sanitizePlainText(req.body?.topic || "General Studio Question", 80);
     const receiptRef = sanitizePlainText(req.body?.receiptRef || "", 120);
-    const message = sanitizePlainText(req.body?.message, 2500);
+    const message = sanitizeMultilineText(req.body?.message, 2500);
 
     if (name.length < 2) {
       return res.status(400).json({
