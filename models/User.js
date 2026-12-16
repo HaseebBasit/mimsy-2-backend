@@ -75,6 +75,10 @@ const enrolledCourseSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    // First time the student opened this course (drives the welcome screen).
+    startedAt: { type: Date, default: null },
+    // Last time the student opened it or changed lecture progress.
+    lastActivityAt: { type: Date, default: null },
   },
   { _id: false }
 );
@@ -125,6 +129,11 @@ const userSchema = new mongoose.Schema({
   activeDays: {
     type: Number,
     default: 1,
+  },
+  // Last authenticated request, at most hourly resolution (see protect()).
+  lastActiveAt: {
+    type: Date,
+    default: null,
   },
   unlockedPatterns: {
     type: [unlockedPatternSchema],

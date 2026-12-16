@@ -145,6 +145,11 @@ async function getStudentCatalog(req, res) {
         pdfCount: course.pdfCount,
         modules,
         enrollmentStatus,
+        // Paid course whose payment Mimsy has verified.
+        verifiedPurchase:
+          enrollmentStatus === "unlocked" &&
+          !courseIsFree &&
+          (latestOrder?.status === "approved" || Boolean(enrolled)),
         percentComplete: enrolled?.percentComplete ?? 0,
         completedLectureIds: enrolled?.completedLectureIds ?? [],
         lastWatchedLectureId: enrolled?.lastWatchedLectureId ?? "",
@@ -419,6 +424,63 @@ async function verifyCourseOrder(req, res) {
 }
 
 /**
+ * POST /api/courses/:slug/open
+ * Called when a student opens a course they can access. Makes sure the
+ * enrollment exists (free courses and approved orders), records activity, and
+ * reports whether this is the first time so the portal can welcome them.
+ */
+async function openCourse(req, res) {
+  try {
+    const { slug } = req.params;
+    const course = await Course.findOne({ slug, isPublished: { $ne: false } });
+    if (!course) {
+      return res.status(404).json({ message: "Course not found." });
+    }
+
+    const student = req.user;
+    const isFree = Number(course.priceUSD) === 0;
+    let enrolled = (student.enrolledCourses || []).find(
+      (c) =>
+        c.slug === course.slug ||
+        (c.courseId && String(c.courseId) === String(course._id))
+    );
+
+    if (!enrolled) {
+      const approved = isFree
+        ? null
+        : await Order.findOne({
+            userId: student._id,
+            itemType: "course",
+            status: "approved",
+            $or: [{ itemId: course.slug }, { courseId: course._id }],
+          });
+      if (!isFree && !approved) {
+        return res.status(403).json({ message: "This course is not unlocked yet." });
+      }
+      enrolled = await enrollCourseForStudent(student, course);
+    }
+
+    const firstOpen = !enrolled.startedAt;
+    const now = new Date();
+    if (firstOpen) enrolled.startedAt = now;
+    enrolled.lastActivityAt = now;
+    student.lastActiveAt = now;
+    await student.save();
+
+    return res.json({
+      firstOpen,
+      verifiedPurchase: !isFree,
+      courseTitle: course.title,
+      totalLectures:
+        course.totalLectures ||
+        (course.modules || []).reduce((sum, m) => sum + (m.lectures?.length || 0), 0),
+    });
+  } catch (error) {
+    return res.status(500).json({ message: "Could not open course." });
+  }
+}
+
+/**
  * PATCH /api/courses/:slug/lectures/:lectureId/toggle
  * Verifies the user has unlocked access to :slug, toggles lecture completion,
  * recalculates percentComplete, and persists to MongoDB.
@@ -464,6 +526,9 @@ async function toggleCourseLecture(req, res) {
         (enrolled.completedLectureIds.length / Math.max(1, totalLectures)) * 100
       )
     );
+    enrolled.totalLectures = totalLectures;
+    enrolled.lastActivityAt = new Date();
+    if (!enrolled.startedAt) enrolled.startedAt = enrolled.lastActivityAt;
 
     await req.user.save();
 
@@ -557,6 +622,7 @@ module.exports = {
   submitPurchaseReceipt,
   verifyCourseOrder,
   toggleCourseLecture,
+  openCourse,
   getCourseQuestions,
   postCourseQuestion,
 };

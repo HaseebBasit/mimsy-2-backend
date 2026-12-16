@@ -28,6 +28,15 @@ async function protect(req, res, next) {
     }
 
     req.user = user;
+
+    // Record activity for the admin's "active learners" count, at most once an hour.
+    const HOUR = 60 * 60 * 1000;
+    if (!user.lastActiveAt || Date.now() - user.lastActiveAt.getTime() > HOUR) {
+      const now = new Date();
+      user.lastActiveAt = now;
+      User.updateOne({ _id: user._id }, { $set: { lastActiveAt: now } }).catch(() => {});
+    }
+
     next();
   } catch {
     return res.status(401).json({ message: "Invalid or expired token." });
