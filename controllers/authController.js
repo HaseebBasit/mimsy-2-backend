@@ -86,7 +86,7 @@ async function sendSignupOtp(req, res) {
         attempts: 0,
         expiresAt,
       },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: "after" }
     );
 
     await sendVerificationOtpEmail({
@@ -252,7 +252,7 @@ async function requestPasswordReset(req, res) {
         attempts: 0,
         expiresAt: new Date(Date.now() + 10 * 60 * 1000),
       },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: "after" }
     );
 
     await sendVerificationOtpEmail({

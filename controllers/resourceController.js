@@ -244,7 +244,7 @@ async function trackPublicResourceDownload(req, res) {
       const updated = await Pattern.findOneAndUpdate(
         query,
         { $inc: { downloadCount: 1, downloadsCount: 1 } },
-        { new: true }
+        { returnDocument: "after" }
       ).select("downloadCount downloadsCount");
       if (!updated) {
         return res.status(404).json({ message: "Pattern resource not found." });
@@ -266,7 +266,7 @@ async function trackPublicResourceDownload(req, res) {
       const updated = await Course.findOneAndUpdate(
         query,
         { $inc: { downloadCount: 1 } },
-        { new: true }
+        { returnDocument: "after" }
       ).select("downloadCount");
       if (!updated) {
         return res.status(404).json({ message: "Course resource not found." });
@@ -283,7 +283,7 @@ async function trackPublicResourceDownload(req, res) {
     const updatedResource = await ResourceItem.findOneAndUpdate(
       resourceQuery,
       { $inc: { downloadCount: 1 } },
-      { new: true }
+      { returnDocument: "after" }
     ).select("downloadCount");
 
     if (updatedResource) {
@@ -296,7 +296,7 @@ async function trackPublicResourceDownload(req, res) {
     const fallbackPattern = await Pattern.findOneAndUpdate(
       { slug: rawId },
       { $inc: { downloadCount: 1, downloadsCount: 1 } },
-      { new: true }
+      { returnDocument: "after" }
     ).select("downloadCount downloadsCount");
 
     if (!fallbackPattern) {
