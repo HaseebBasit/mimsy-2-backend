@@ -263,6 +263,9 @@ async function toggleProgress(req, res) {
         (entry.completedLectureIds.length / Math.max(1, totalLectures)) * 100
       )
     );
+    entry.totalLectures = totalLectures;
+    entry.lastActivityAt = new Date();
+    if (!entry.startedAt) entry.startedAt = entry.lastActivityAt;
 
     await user.save();
 

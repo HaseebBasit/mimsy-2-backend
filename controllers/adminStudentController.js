@@ -1,17 +1,78 @@
 const User = require("../models/User");
 const LiveBooking = require("../models/LiveBooking");
 const StitchQuestion = require("../models/StitchQuestion");
+const Course = require("../models/Course");
+
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+
+function courseLectureCount(course) {
+  if (!course) return 0;
+  return (
+    Number(course.totalLectures) ||
+    (course.modules || []).reduce((sum, m) => sum + (m.lectures?.length || 0), 0)
+  );
+}
+
+function timeOf(date) {
+  return date ? new Date(date).getTime() : 0;
+}
+
+/**
+ * One enrollment with its numbers taken from the course as it is now, so a
+ * course that gained or lost lectures still shows a correct bar.
+ */
+function summarizeEnrollment(entry, coursesBySlug) {
+  const course = coursesBySlug.get(entry.slug);
+  const total = courseLectureCount(course) || Number(entry.totalLectures) || 0;
+  const done = Math.min(entry.completedLectureIds?.length ?? 0, total || Infinity);
+  return {
+    slug: entry.slug,
+    title: course?.title || entry.title,
+    completedCount: done,
+    totalLectures: total,
+    percentComplete: total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0,
+    lastWatchedLectureTitle: entry.lastWatchedLectureTitle || "",
+    startedAt: entry.startedAt || null,
+    lastActivityAt: entry.lastActivityAt || entry.startedAt || null,
+  };
+}
 
 async function getAdminStudentProgress(_req, res) {
   try {
-    const [students, liveBookings, questions] = await Promise.all([
+    const [students, liveBookings, questions, courses] = await Promise.all([
       User.find({ role: "student" }).sort({ createdAt: -1 }),
       LiveBooking.find({}).sort({ createdAt: -1 }),
       StitchQuestion.find({}).sort({ createdAt: -1 }),
+      Course.find({}).select("slug title totalLectures modules.lectures.id"),
     ]);
+    const coursesBySlug = new Map(courses.map((c) => [c.slug, c]));
+    const weekAgo = Date.now() - WEEK_MS;
+    const recentQuestionEmails = new Set(
+      questions
+        .filter((q) => timeOf(q.createdAt) >= weekAgo && q.studentEmail)
+        .map((q) => String(q.studentEmail).toLowerCase())
+    );
+    let activeLearnersThisWeek = 0;
+    const allEnrollments = [];
 
     const studentsDirectory = students.map((student) => {
-      const primaryCourse = (student.enrolledCourses || [])[0] || null;
+      // Most recently active course first; the first one is shown in the table.
+      const enrollments = (student.enrolledCourses || [])
+        .map((entry) => summarizeEnrollment(entry, coursesBySlug))
+        .sort((a, b) => timeOf(b.lastActivityAt) - timeOf(a.lastActivityAt));
+      allEnrollments.push(...enrollments);
+      const primaryCourse = enrollments[0] || null;
+
+      const lastActive = Math.max(
+        timeOf(student.lastActiveAt),
+        ...enrollments.map((e) => timeOf(e.lastActivityAt))
+      );
+      if (
+        lastActive >= weekAgo ||
+        recentQuestionEmails.has(String(student.email || "").toLowerCase())
+      ) {
+        activeLearnersThisWeek += 1;
+      }
       const studentBookings = liveBookings.filter(
         (b) => String(b.userId) === String(student._id)
       );
@@ -24,8 +85,10 @@ async function getAdminStudentProgress(_req, res) {
         skillLevel: student.skillLevel || "Beginner",
         enrolledCourseTitle:
           primaryCourse?.title || "No active course yet",
+        otherCoursesCount: Math.max(0, enrollments.length - 1),
+        lastActiveAt: lastActive ? new Date(lastActive) : null,
         percentComplete: primaryCourse?.percentComplete ?? 0,
-        completedLecturesCount: primaryCourse?.completedLectureIds?.length ?? 0,
+        completedLecturesCount: primaryCourse?.completedCount ?? 0,
         totalLecturesCount: primaryCourse?.totalLectures ?? 0,
         lastWatchedLecture: primaryCourse
           ? primaryCourse.lastWatchedLectureTitle || "Not started yet"
@@ -44,12 +107,12 @@ async function getAdminStudentProgress(_req, res) {
           tier: p.tier,
           percentComplete: p.percentComplete ?? 0,
         })),
-        enrolledCourses: (student.enrolledCourses || []).map((c) => ({
+        enrolledCourses: enrollments.map((c) => ({
           slug: c.slug,
           title: c.title,
-          percentComplete: c.percentComplete ?? 0,
-          completedCount: c.completedLectureIds?.length ?? 0,
-          totalLectures: c.totalLectures ?? 20,
+          percentComplete: c.percentComplete,
+          completedCount: c.completedCount,
+          totalLectures: c.totalLectures,
         })),
         liveSessionsCount: studentBookings.length,
         liveSessions: studentBookings.slice(0, 4).map((b) => ({
@@ -62,9 +125,10 @@ async function getAdminStudentProgress(_req, res) {
       };
     });
 
-    const enrolledPercents = studentsDirectory
-      .filter((s) => s.totalLecturesCount > 0)
-      .map((s) => s.percentComplete);
+    // Average over every enrollment, not only each student's first course.
+    const enrolledPercents = allEnrollments
+      .filter((e) => e.totalLectures > 0)
+      .map((e) => e.percentComplete);
     const avgCompletionRate =
       enrolledPercents.length > 0
         ? Math.round(
@@ -112,7 +176,9 @@ async function getAdminStudentProgress(_req, res) {
       kpis: {
         avgCompletionRate,
         trendLabel,
-        activeLearnersThisWeek: students.length,
+        activeLearnersThisWeek,
+        totalStudents: students.length,
+        completedCourses: allEnrollments.filter((e) => e.percentComplete >= 100).length,
         unansweredQuestionsCount,
       },
       studentsDirectory,
