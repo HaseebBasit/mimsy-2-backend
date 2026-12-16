@@ -1,4 +1,4 @@
-const nodemailer = require("nodemailer");
+const { sendMail, mailConfigured } = require("./mailer");
 
 function escapeHtml(text) {
   return String(text || "")
@@ -8,46 +8,9 @@ function escapeHtml(text) {
     .replace(/"/g, "&quot;");
 }
 
-function isPlaceholderCredential(value) {
-  const lower = String(value || "").toLowerCase().trim();
-  if (!lower) return true;
-  return (
-    lower.includes("your-app-password") ||
-    lower.includes("your-email") ||
-    lower.includes("changeme") ||
-    lower.includes("placeholder") ||
-    lower === "example@example.com"
-  );
-}
-
-function getTransporter() {
-  const user = String(process.env.SMTP_USER || "").trim();
-  const pass = String(process.env.SMTP_PASS || "").trim();
-
-  if (isPlaceholderCredential(user) || isPlaceholderCredential(pass)) {
-    return null;
-  }
-
-  const host = String(process.env.SMTP_HOST || "smtp.gmail.com").trim();
-  const port = Number(process.env.SMTP_PORT || 587);
-
-  return {
-    user,
-    transporter: nodemailer.createTransport({
-      host,
-      port,
-      secure: port === 465,
-      auth: {
-        user,
-        pass,
-      },
-    }),
-  };
-}
-
 /**
  * Sends a MIMSY-branded 6-digit verification OTP email for new student signups.
- * Safely logs the OTP to the server console if SMTP credentials are not yet configured.
+ * Safely logs the OTP to the server console if no mail transport is configured (development only).
  */
 const OTP_EMAIL_COPY = {
   signup: {
@@ -73,11 +36,10 @@ async function sendVerificationOtpEmail({
   purpose = "signup",
 }) {
   const copy = OTP_EMAIL_COPY[purpose] || OTP_EMAIL_COPY.signup;
-  const transportConfig = getTransporter();
-  if (!transportConfig) {
+  if (!mailConfigured()) {
     if (process.env.NODE_ENV === "development") {
       console.log(
-        `[MIMSY OTP DEV FALLBACK] SMTP_USER/SMTP_PASS not configured — Email: ${toEmail} | Name: ${
+        `[MIMSY OTP DEV FALLBACK] no EMAIL_WEBHOOK_URL or SMTP credentials — Email: ${toEmail} | Name: ${
           studentName || "Maker"
         } | 6-Digit OTP: ${otpCode}`
       );
@@ -86,7 +48,6 @@ async function sendVerificationOtpEmail({
     throw new Error("Email verification service is not configured.");
   }
 
-  const { user, transporter } = transportConfig;
   const safeName = escapeHtml(studentName || "Maker");
   const safeCode = escapeHtml(otpCode);
 
@@ -130,15 +91,14 @@ async function sendVerificationOtpEmail({
   </body>
 </html>`.trim();
 
-  await transporter.sendMail({
-    from: `"MIMSY Crochet Studio" <${user}>`,
+  const result = await sendMail({
     to: toEmail,
     subject: copy.subject(otpCode),
     text: `Hi ${studentName || "Maker"},\n\n${copy.textLead}: ${otpCode}\n\nThis code expires in 10 minutes. If you didn't request it, you can ignore this email.\n`,
     html,
   });
 
-  return { deliveredVia: "smtp", devFallback: false };
+  return { deliveredVia: result.via, devFallback: false };
 }
 
 module.exports = {

@@ -1,4 +1,4 @@
-const nodemailer = require("nodemailer");
+const { sendMail, mailConfigured } = require("../utils/mailer");
 const ContactInquiry = require("../models/ContactInquiry");
 
 function sanitizePlainText(value, maxLen = 1000) {
@@ -22,27 +22,15 @@ function isValidEmail(email) {
 }
 
 async function notifyStudioByEmail(inquiry) {
-  const user = String(process.env.SMTP_USER || "").trim();
-  const pass = String(process.env.SMTP_PASS || "").trim();
-  if (!user || !pass || user.includes("your-email") || pass.includes("your-app")) {
-    return;
-  }
+  if (!mailConfigured()) return;
 
-  const host = String(process.env.SMTP_HOST || "smtp.gmail.com").trim();
-  const port = Number(process.env.SMTP_PORT || 587);
   const toEmail = String(
-    process.env.STUDIO_CONTACT_EMAIL || process.env.ADMIN_EMAIL || user
+    process.env.STUDIO_CONTACT_EMAIL || process.env.ADMIN_EMAIL || process.env.SMTP_USER || ""
   ).trim();
+  if (!toEmail) return;
 
-  const transporter = nodemailer.createTransport({
-    host,
-    port,
-    secure: port === 465,
-    auth: { user, pass },
-  });
-
-  await transporter.sendMail({
-    from: `"MIMSY Studio Contact" <${user}>`,
+  await sendMail({
+    fromName: "MIMSY Studio Contact",
     replyTo: inquiry.email,
     to: toEmail,
     subject: `[MIMSY Inquiry] ${inquiry.topic} — ${inquiry.name}`,
