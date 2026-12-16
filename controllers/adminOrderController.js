@@ -7,6 +7,10 @@ const { normalizePaymentMethod } = require("../utils/paymentMethod");
 const {
   incrementApprovedOrderCatalogCounters,
 } = require("../utils/patternHelpers");
+const {
+  notifyOrderApproved,
+  notifyLiveSessionConfirmed,
+} = require("../utils/studentEmails");
 
 function formatPaymentMethod(method) {
   return normalizePaymentMethod(method);
@@ -163,8 +167,11 @@ async function verifyAdminOrder(req, res) {
       await order.save();
 
       if (action === "approve") {
-        await unlockOrderOnStudentAccount(order);
+        const booking = await unlockOrderOnStudentAccount(order);
         await incrementApprovedOrderCatalogCounters(order, wasAlreadyApproved);
+        if (!wasAlreadyApproved) {
+          notifyOrderApproved({ order, student: order.userId, booking });
+        }
       }
 
       const ledger = await buildUnifiedLedgerRecords({ range: "30d" });
@@ -186,6 +193,7 @@ async function verifyAdminOrder(req, res) {
     if (!booking) {
       return res.status(404).json({ message: "Order or booking not found." });
     }
+    const wasConfirmed = ["confirmed", "upcoming"].includes(booking.status);
 
     if (action === "approve") {
       const settings =
@@ -205,6 +213,9 @@ async function verifyAdminOrder(req, res) {
     }
 
     await booking.save();
+    if (action === "approve" && !wasConfirmed) {
+      notifyLiveSessionConfirmed({ booking, student: booking.userId });
+    }
     const ledger = await buildUnifiedLedgerRecords({ range: "30d" });
 
     return res.json({

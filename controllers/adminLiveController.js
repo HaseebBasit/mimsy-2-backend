@@ -1,6 +1,10 @@
 const { cleanPlaceholder } = require("../utils/placeholders");
 const InstructorSettings = require("../models/InstructorSettings");
 const LiveBooking = require("../models/LiveBooking");
+const {
+  notifyLiveSessionConfirmed,
+  notifyMeetingLink,
+} = require("../utils/studentEmails");
 
 const ALL_WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
@@ -246,6 +250,12 @@ async function updateBookingMeetingLink(req, res) {
       return res.status(404).json({ message: "Live booking not found." });
     }
 
+    const previousLink = cleanPlaceholder(booking.meetingLink);
+    const previousPasscode = cleanPlaceholder(
+      booking.meetingPasscode || booking.passcode
+    );
+    const wasConfirmed = ["confirmed", "upcoming"].includes(booking.status);
+
     if (typeof meetingLink === "string" && meetingLink.trim()) {
       const cleanUrl = meetingLink.trim();
       booking.meetingLink = cleanUrl;
@@ -261,6 +271,26 @@ async function updateBookingMeetingLink(req, res) {
     }
 
     await booking.save();
+
+    const isConfirmed = ["confirmed", "upcoming"].includes(booking.status);
+    const link = cleanPlaceholder(booking.meetingLink);
+    const passcode = cleanPlaceholder(
+      booking.meetingPasscode || booking.passcode
+    );
+    if (isConfirmed && !wasConfirmed) {
+      // newly confirmed here: one email with the full details and any link
+      notifyLiveSessionConfirmed({ booking, student: booking.userId });
+    } else if (
+      isConfirmed &&
+      link &&
+      (link !== previousLink || passcode !== previousPasscode)
+    ) {
+      notifyMeetingLink({
+        booking,
+        student: booking.userId,
+        isUpdate: Boolean(previousLink),
+      });
+    }
 
     return res.json({
       booking: formatQueueItem(booking),
